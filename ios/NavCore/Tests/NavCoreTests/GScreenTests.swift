@@ -96,8 +96,8 @@ final class ScreenGuidanceTests: XCTestCase {
             alerts += m.filter { $0[0] == MsgType.alert.rawValue }.map { $0[4] }
         }
         XCTAssertEqual(alerts, [AlertPattern.preTurn.code, AlertPattern.turnNow.code])
-        // every frame: a manoeuvre and a mini map; status on the first
-        XCTAssertEqual(types(all[0]), [0x01, 0x02, 0x04])
+        // every frame: a manoeuvre and a mini map (roads every 2nd map); status on the first
+        XCTAssertEqual(types(all[0]), [0x01, 0x02, 0x07, 0x04]) // + roads on the first map
         // turning: no distance on the banner, keeps the step, shows 0 m
         let turning = all[3][0]
         XCTAssertEqual(turning[3], 0) // not a new step
