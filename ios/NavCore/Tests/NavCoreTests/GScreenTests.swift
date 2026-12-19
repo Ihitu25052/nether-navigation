@@ -10,6 +10,7 @@ final class GScreenTests: XCTestCase {
         let want: (arrow: String, then: String?)
         let puck: (Double, Double)
         let route: [[Int]]
+        let roads: [[[Int]]]
     }
 
     static func cases() throws -> [Case] {
@@ -25,7 +26,7 @@ final class GScreenTests: XCTestCase {
             let puck = py["puck"] as! [Double]
             return Case(name: c["name"] as! String, image: RGBAImage(width: w, height: h, pixels: [UInt8](raw)),
                         want: (want["arrow"] as! String, want["then"] as? String), puck: (puck[0], puck[1]),
-                        route: py["route"] as! [[Int]])
+                        route: py["route"] as! [[Int]], roads: py["roads"] as! [[[Int]]])
         }
     }
 
@@ -43,6 +44,8 @@ final class GScreenTests: XCTestCase {
             XCTAssertLessThan(hypot(Double(last.x - pyLast[0]), Double(last.y - pyLast[1])), 25, c.name)
             let m = GScreen.mapMetres(s, width: c.image.width)
             XCTAssertGreaterThan(m.last!.1, 50, c.name) // ahead of the rider
+            // other roads: the same pixel lines as the Python reader
+            XCTAssertEqual(s.roads.map { $0.map { [$0.x, $0.y] } }, c.roads, c.name)
         }
     }
 

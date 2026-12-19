@@ -47,6 +47,19 @@ class Screenshots(unittest.TestCase):
                 raw = g.map_metres(s, width, align=False)[-1]
                 self.assertEqual(raw[0] > 0, want["route_dir"] == "up-right", name)
 
+    def test_reads_roads_around_the_route(self):
+        from PIL import Image
+        for name in EXPECT:
+            im = Image.open(SAMPLES / name)
+            s = g.read(im)
+            self.assertGreaterEqual(len(s.roads_px), 5, name)
+            a = g.rgb(im)
+            on_route = sum(bool(g.route_mask(a)[y, x]) for ln in s.roads_px for x, y in ln)
+            self.assertLessEqual(on_route, 1, name)
+            roads = g.road_metres(s, im.size[0])
+            self.assertLessEqual(sum(len(ln) for ln in roads), 90, name)
+            self.assertTrue(all(abs(x) <= 330 and abs(y) <= 330 for ln in roads for x, y in ln), name)
+
 
 class Text(unittest.TestCase):
     def test_banner(self):

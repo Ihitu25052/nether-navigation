@@ -26,6 +26,9 @@ final class GoldenTests: XCTestCase {
         ]
         let pts = (c["map_points"] as! [[Int]]).map { ($0[0], $0[1]) }
         for (i, m) in try e.mapSegments(pts, scale: 300).enumerated() { got.append(("map_\(i)", m)) }
+        let lines = (c["road_lines"] as! [[[Int]]]).map { $0.map { ($0[0], $0[1]) } }
+        for (i, m) in try e.roads(lines, scale: 300).enumerated() { got.append(("roads_\(i)", m)) }
+        got.append(("roads_clear", try e.roads([], scale: 300)[0]))
         let want = (c["vectors"] as! [[String]]).map { ($0[0], $0[1]) }
         XCTAssertEqual(got.map(\.0), want.map(\.0))
         for (g, w) in zip(got, want) { XCTAssertEqual(hex(g.1), w.1, g.0) }
@@ -134,6 +137,7 @@ final class ScreenGoldenTests: XCTestCase {
             let p = row["puck"] as! [Double]
             r.puck = (p[0], p[1])
             r.route = (row["route"] as! [[Int]]).map { ($0[0], $0[1]) }
+            r.roads = (row["roads"] as! [[[Int]]]).map { $0.map { ($0[0], $0[1]) } }
             let rep = ScreenReport(t: 0, width: 390, height: 844, reading: r,
                                    bannerLines: row["banner_lines"] as! [String],
                                    footerLines: row["footer_lines"] as! [String])

@@ -14,6 +14,8 @@ public struct ScreenReport: Codable, Sendable, Equatable {
     public var footerLines: [String]
     public var puck: [Double]?
     public var route: [[Int]]
+    /// Other roads, pixel polylines (absent from older reports).
+    public var roads: [[[Int]]]?
 
     public init(t: Double, width: Int, height: Int, reading r: ScreenReading, bannerLines: [String],
                 footerLines: [String]) {
@@ -27,6 +29,7 @@ public struct ScreenReport: Codable, Sendable, Equatable {
         self.footerLines = footerLines
         puck = r.puck.map { [$0.x, $0.y] }
         route = r.route.map { [$0.x, $0.y] }
+        roads = r.roads.map { $0.map { [$0.x, $0.y] } }
     }
 
     public var reading: ScreenReading {
@@ -35,6 +38,7 @@ public struct ScreenReport: Codable, Sendable, Equatable {
         r.thenArrow = thenArrow.flatMap(ManeuverKind.init(rawValue:))
         r.puck = puck.flatMap { $0.count == 2 ? (x: $0[0], y: $0[1]) : nil }
         r.route = route.compactMap { $0.count == 2 ? (x: $0[0], y: $0[1]) : nil }
+        r.roads = (roads ?? []).map { $0.compactMap { $0.count == 2 ? (x: $0[0], y: $0[1]) : nil } }
         return r
     }
 }
@@ -43,6 +47,8 @@ public struct ScreenReport: Codable, Sendable, Equatable {
 /// this only tracks steps (a new street, arrow or a jump in distance), wrist alerts, the mini map and status.
 public struct ScreenGuidance: Sendable {
     public static let statusEvery = 5
+    /// Roads change slowly: every 2nd map (1 s at 2 fps) keeps the link free.
+    public static let roadsEvery = 2
     public static let mapScale: UInt16 = 300
 
     public var enc: Encoder
@@ -57,6 +63,7 @@ public struct ScreenGuidance: Sendable {
     public private(set) var metresPerPx = GScreen.defaultMetresPerPx
     var step = 0
     var n = 0
+    var maps = 0
 
     public init(encoder: Encoder = Encoder(), preM: Int = 200, nowM: Int = 30) {
         enc = encoder
@@ -100,7 +107,14 @@ public struct ScreenGuidance: Sendable {
                 metresPerPx = 0.5 * metresPerPx + 0.5 * k
             }
             let pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx)
-            if pts.count >= 2 { out += try enc.mapSegments(pts, scale: Self.mapScale) }
+            if pts.count >= 2 {
+                out += try enc.mapSegments(pts, scale: Self.mapScale)
+                maps += 1
+                if maps % Self.roadsEvery == 1 {
+                    let roads = GScreen.roadMetres(reading, width: rep.width, metresPerPx: metresPerPx)
+                    out += try enc.roads(roads, scale: Self.mapScale)
+                }
+            }
         }
         if state != prevState || n % Self.statusEvery == 1 {
             out.append(try enc.status(state, etaMin: UInt16(clamping: footer.etaMin ?? 0),

@@ -1,4 +1,4 @@
-//! Nether Navigation — nav-dyn (Stage 04A R01, gate G06).
+//! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds faint other roads on the mini map).
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -21,9 +21,13 @@ mod device {
     const MUTED: u16 = 0x9cf3;
     const RED: u16 = 0xf800; // NO DATA banner
     const CYAN: u16 = 0x07ff; // route line on the mini map
+    const ROAD: u16 = 0x3a2b; // other roads, faint blue-grey under the route
 
     pub const STALE_MS: u32 = 5000;
     const MAX_POINTS: usize = 64;
+    const MAX_ROAD_POINTS: usize = 96;
+    const PEN_UP: i16 = i16::MIN; // (PEN_UP, PEN_UP) between two road lines
+    const ROADS_MS: u32 = 6000;  // roads older than this are not drawn (the phone sends them every second)
     const MAP_CX: i32 = 233;
     const MAP_CY: i32 = 233;
     const MAP_R2: i32 = 205 * 205;
@@ -38,6 +42,7 @@ mod device {
     const T_STATUS: u8 = 0x04;
     const T_SETTINGS: u8 = 0x05;
     const T_QUERY: u8 = 0x06;
+    const T_ROADS: u8 = 0x07; // contract v0.1
     const T_ACK: u8 = 0x81;
 
     const LABELS: [&str; 10] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
@@ -78,6 +83,11 @@ mod device {
         npoints: usize,
         building: usize,
         map_ready: bool,
+        roads: [(i16, i16); MAX_ROAD_POINTS],
+        nroads: usize,
+        roads_building: usize,
+        roads_ready: bool,
+        roads_ms: u32,
         scale_m: u16,
         vibrate_on: bool,
         stale: bool,
@@ -182,18 +192,30 @@ mod device {
             (ME_X + p.0 as i32 * MAP_PX / s, ME_Y - p.1 as i32 * MAP_PX / s)
         }
 
+        fn segment(&self, api: &Api, a: (i16, i16), b: (i16, i16), half: i32, c: u16) {
+            let (x0, y0) = self.map_xy(a);
+            let (x1, y1) = self.map_xy(b);
+            let steps = ((x1 - x0).abs().max((y1 - y0).abs()) / 3 + 1).min(400);
+            let side = (2 * half + 1) as u16;
+            for k in 0..=steps {
+                let x = x0 + (x1 - x0) * k / steps;
+                let y = y0 + (y1 - y0) * k / steps;
+                let (dx, dy) = (x - MAP_CX, y - MAP_CY);
+                if dx * dx + dy * dy <= MAP_R2 { api.rect((x - half) as i16, (y - half) as i16, side, side, c); }
+            }
+        }
+
         fn draw_map(&self, api: &Api) {
             let c = if self.stale { GREY } else { CYAN };
-            for i in 1..self.npoints {
-                let (x0, y0) = self.map_xy(self.points[i - 1]);
-                let (x1, y1) = self.map_xy(self.points[i]);
-                let steps = ((x1 - x0).abs().max((y1 - y0).abs()) / 3 + 1).min(400);
-                for k in 0..=steps {
-                    let x = x0 + (x1 - x0) * k / steps;
-                    let y = y0 + (y1 - y0) * k / steps;
-                    let (dx, dy) = (x - MAP_CX, y - MAP_CY);
-                    if dx * dx + dy * dy <= MAP_R2 { api.rect((x - 3) as i16, (y - 3) as i16, 7, 7, c); }
+            if self.roads_ready && !self.stale && api.now().wrapping_sub(self.roads_ms) < ROADS_MS {
+                for i in 1..self.nroads {
+                    let (a, b) = (self.roads[i - 1], self.roads[i]);
+                    if a.0 == PEN_UP || b.0 == PEN_UP { continue; }
+                    self.segment(api, a, b, 1, ROAD);
                 }
+            }
+            for i in 1..self.npoints {
+                self.segment(api, self.points[i - 1], self.points[i], 3, c);
             }
             for i in 0..16i16 { api.rect(ME_X as i16 - i / 2, ME_Y as i16 - 8 + i, (i + 1) as u16, 1, WHITE); }
             if self.stale { banner(api); }
@@ -286,6 +308,26 @@ mod device {
                     if count > 0 && self.building == count as usize { self.map_ready = true; return self.map_view; }
                     false
                 }
+                T_ROADS if body.len() >= 4 => {
+                    let (part, count) = (body[0] >> 4, body[0] & 0x0f);
+                    let n = (body[3] as usize).min((body.len() - 4) / 4);
+                    if part == 0 { self.nroads = 0; self.roads_building = 0; self.roads_ready = false; }
+                    if part as usize != self.roads_building { return false; } // lost a part: wait for the next
+                    for i in 0..n {
+                        if self.nroads < MAX_ROAD_POINTS {
+                            let o = 4 + i * 4;
+                            self.roads[self.nroads] = (le16(body, o) as i16, le16(body, o + 2) as i16);
+                            self.nroads += 1;
+                        }
+                    }
+                    self.roads_building += 1;
+                    if count > 0 && self.roads_building == count as usize {
+                        self.roads_ready = true;
+                        self.roads_ms = api.now();
+                        return self.map_view && self.map_ready;
+                    }
+                    false
+                }
                 T_ALERT if !body.is_empty() => { self.alert(api, body[0]); false }
                 T_STATUS if body.len() >= 7 => {
                     self.state = body[0]; self.eta_min = le16(body, 1); self.remain_m = le32(body, 3);
@@ -327,6 +369,7 @@ mod device {
         let mut nav = Nav {
             have_maneuver: false, kind: 0, exit: 0, dist: 0, road: [0; 26], road_len: 0, state: 0,
             eta_min: 0, remain_m: 0, points: [(0, 0); MAX_POINTS], npoints: 0, building: 0, map_ready: false,
+            roads: [(0, 0); MAX_ROAD_POINTS], nroads: 0, roads_building: 0, roads_ready: false, roads_ms: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), map_view: false,
             played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0,
         };

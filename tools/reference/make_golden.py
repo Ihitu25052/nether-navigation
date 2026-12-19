@@ -34,9 +34,14 @@ def contract():
     pts = [(i * 3 - 40, i * 7) for i in range(40)]
     for i, m in enumerate(e.map_segments(pts, 300)):
         v.append((f"map_{i}", m))
+    lines = [[(i * 5 - 200, i * 9 - 100) for i in range(25)], [(-150, 40), (0, 45), (150, 60)],
+             [(300, -10), (310, 200), (320, 320), (330, 330)]]
+    for i, m in enumerate(e.roads(lines, 300)):
+        v.append((f"roads_{i}", m))
+    v.append(("roads_clear", e.roads([], 300)[0]))
     ack = bytes.fromhex("81") + bytes(range(1, 21))
     a = nc.parse_ack(ack)
-    return {"vectors": [[n, m.hex()] for n, m in v], "map_points": pts,
+    return {"vectors": [[n, m.hex()] for n, m in v], "map_points": pts, "road_lines": lines,
             "ack": {"hex": ack.hex(), "fields": [a.seq, a.stale, a.vibrate_on, a.played, a.suppressed, a.msgs,
                                                  a.map_view, a.kind, a.dist_m, a.state, a.map_points, a.failed]},
             "ascii": [[s, nc.ascii_road(s).decode()] for s in ["Nguyễn Huệ", "Đinh Tiên Hoàng", "Lê Lợi ☕", ""]]}
@@ -52,7 +57,7 @@ def main():
         "Rẽ phải vào Nguyễn Huệ", "Turn left onto Ham Nghi Street.", "Đi về phía bắc trên Lê Lợi", "Continue"]]}
     sgd = sg.ScreenGuidance()
     screen = [{"arrow": r.arrow, "banner_lines": r.banner_lines, "footer_lines": r.footer_lines, "puck": r.puck,
-               "route": r.route, "msgs": [m.hex() for m in sgd.update(r)]} for r in sg.synthetic_trip()]
+               "route": r.route, "roads": r.roads, "msgs": [m.hex() for m in sgd.update(r)]} for r in sg.synthetic_trip()]
     out = Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/golden.json"
     out.write_text(json.dumps({"contract": contract(), "trips": trips, "text": text, "screen": screen}, ensure_ascii=False))
     print(out, out.stat().st_size)

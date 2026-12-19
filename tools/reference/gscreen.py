@@ -46,6 +46,7 @@ class Screen:
     then_arrow: str | None = None        # chip arrow kind
     puck: tuple[float, float] | None = None
     route_px: list[tuple[int, int]] = field(default_factory=list)  # ordered from the puck, screen pixels
+    roads_px: list[list[tuple[int, int]]] = field(default_factory=list)  # other roads, pixel polylines
 
 
 def rgb(img) -> np.ndarray:
@@ -276,6 +277,156 @@ def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tupl
     return out[:max_pts]
 
 
+def is_day(a, top: int, bottom: int) -> bool:
+    """Day theme: a light map (most of it near-white); night: dark navy."""
+    reg = a[top:bottom:8, ::8]
+    return bool(((reg[..., 0] > 200) & (reg[..., 1] > 200) & (reg[..., 2] > 200)).mean() > 0.3)
+
+
+def road_mask(a, day: bool):
+    """Other roads, drawn blue-grey: lighter than the night map, darker than the day map (labels and buttons are
+    not this colour: day labels are darker, night labels and the route are bluer)."""
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    if day:
+        return (r >= 120) & (r <= 190) & (b - r >= 12) & (b - r <= 50) & (g >= r) & (g <= b + 4)
+    return (r >= 50) & (r <= 125) & (g >= 75) & (g <= 140) & (b >= 100) & (b <= 170) & (b - r >= 25) & (b - r <= 70)
+
+
+def _dp(pts: list[tuple[int, int]], tol: float) -> list[tuple[int, int]]:
+    """Douglas-Peucker: keeps the points that bend the line by more than tol pixels."""
+    if len(pts) < 3:
+        return pts
+    (x0, y0), (x1, y1) = pts[0], pts[-1]
+    dx, dy = x1 - x0, y1 - y0
+    n = math.hypot(dx, dy)
+    best, bi = -1.0, 0
+    for i in range(1, len(pts) - 1):
+        x, y = pts[i]
+        d = abs(dy * (x - x0) - dx * (y - y0)) / n if n > 0 else math.hypot(x - x0, y - y0)
+        if d > best:
+            best, bi = d, i
+    if best <= tol:
+        return [pts[0], pts[-1]]
+    return _dp(pts[:bi + 1], tol)[:-1] + _dp(pts[bi:], tol)
+
+
+def road_lines(a, puck, top: int, bottom: int, max_lines: int = 40) -> list[list[tuple[int, int]]]:
+    """The roads around the route, as pixel polylines, for the watch to draw faintly under it.
+
+    The map is cut into cells; a cell with a little road colour (a line, not a filled label) gets a node at the
+    middle of that colour; neighbouring nodes are joined when the road colour runs between them; chains of joins
+    are straightened. The route itself and the marker are left out."""
+    H, W = a.shape[:2]
+    C = max(8, round(40 * W / REF_W))
+    m = road_mask(a, is_day(a, top, bottom)) & ~route_mask(a)
+    m[:top] = False
+    m[bottom:] = False
+    cols, rows = W // C, max(0, (bottom - top) // C)
+    node: dict[tuple[int, int], tuple[int, int]] = {}
+    for j in range(rows):
+        for i in range(cols):
+            y0, x0 = top + j * C, i * C
+            sub = m[y0:y0 + C:2, x0:x0 + C:2]
+            n = int(sub.sum())
+            if n < 0.03 * sub.size or n > 0.6 * sub.size:
+                continue
+            ys, xs = np.nonzero(sub)
+            cx, cy = x0 + 2 * int(round(xs.mean())), y0 + 2 * int(round(ys.mean()))
+            if puck and (cx - puck[0]) ** 2 + (cy - puck[1]) ** 2 < (1.5 * C) ** 2:
+                continue
+            node[(i, j)] = (cx, cy)
+
+    def near(x, y):
+        return bool(m[max(0, y - 2):y + 3:2, max(0, x - 2):x + 3:2].any())
+
+    def joined(p, q):
+        (x0, y0), (x1, y1) = p, q
+        return sum(near(round(x0 + (x1 - x0) * k / 9), round(y0 + (y1 - y0) * k / 9)) for k in range(1, 9)) >= 7
+
+    adj: dict[tuple[int, int], list[tuple[int, int]]] = {k: [] for k in node}
+
+    def link(u, v):
+        adj[u].append(v)
+        adj[v].append(u)
+
+    for (i, j) in sorted(node, key=lambda k: (k[1], k[0])):
+        for d in ((1, 0), (0, 1)):
+            v = (i + d[0], j + d[1])
+            if v in node and joined(node[(i, j)], node[v]):
+                link((i, j), v)
+    for (i, j) in sorted(node, key=lambda k: (k[1], k[0])):
+        for di in (1, -1):
+            v = (i + di, j + 1)
+            if v not in node or not joined(node[(i, j)], node[v]):
+                continue
+            via = [(i + di, j), (i, j + 1)]
+            if any(w in adj and (i, j) in adj[w] and v in adj[w] for w in via):
+                continue
+            link((i, j), v)
+    seen: set[frozenset] = set()
+    chains = []
+    order = sorted(node, key=lambda k: (k[1], k[0]))
+    for start in [k for k in order if len(adj[k]) != 2] + order:
+        for nxt in sorted(adj[start], key=lambda k: (k[1], k[0])):
+            if frozenset((start, nxt)) in seen:
+                continue
+            chain, prev, cur = [start], start, nxt
+            seen.add(frozenset((prev, cur)))
+            while True:
+                chain.append(cur)
+                if len(adj[cur]) != 2:
+                    break
+                n2 = adj[cur][0] if adj[cur][1] == prev else adj[cur][1]
+                if frozenset((cur, n2)) in seen:
+                    break
+                seen.add(frozenset((cur, n2)))
+                prev, cur = cur, n2
+            chains.append(chain)
+    # a thick road gives a ladder of small squares: drop the small loops, keep one of two parallel chains, then
+    # join chains end to end where exactly two meet
+    def small_loop(c):
+        xs, ys = [node[k][0] for k in c], [node[k][1] for k in c]
+        return c[0] == c[-1] and max(max(xs) - min(xs), max(ys) - min(ys)) < 2.5 * C
+    chains = [c for c in chains if not small_loop(c)]
+    kept, pairs = [], set()
+    for c in chains:
+        key = frozenset((c[0], c[-1]))
+        if c[0] != c[-1] and key in pairs:
+            continue
+        pairs.add(key)
+        kept.append(c)
+    chains = kept
+    merged = True
+    while merged:
+        merged = False
+        for k in order:
+            ends = [i for i, c in enumerate(chains) if c[0] != c[-1] and k in (c[0], c[-1])]
+            if len(ends) != 2:
+                continue
+            a, b = chains[ends[0]], chains[ends[1]]
+            if a[0] == k:
+                a = a[::-1]
+            if b[-1] == k:
+                b = b[::-1]
+            if a[0] == b[-1]:  # the two would close a loop
+                continue
+            chains = [c for i, c in enumerate(chains) if i not in ends] + [a + b[1:]]
+            merged = True
+            break
+    chains = [[node[k] for k in c] for c in chains]
+    lines = []
+    for ch in chains:
+        if sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(ch, ch[1:])) < 1.5 * C:
+            continue
+        ln = _dp(ch, 0.35 * C)
+        if len(ln) <= 3 and math.hypot(ln[-1][0] - ln[0][0], ln[-1][1] - ln[0][1]) < C:
+            continue  # folded back on itself: two nodes side by side on one thick road
+        lines.append(ln)
+    if puck:
+        lines.sort(key=lambda ln: min((x - puck[0]) ** 2 + (y - puck[1]) ** 2 for x, y in ln))
+    return lines[:max_lines]
+
+
 def read(img) -> Screen:
     a = rgb(img)
     H, W = a.shape[:2]
@@ -289,6 +440,7 @@ def read(img) -> Screen:
     bottom = int(H * 0.86)  # footer card ("5 phút / Thoát") starts here
     s.puck = find_puck(a, top)
     s.route_px = route_points(a, s.puck, top, bottom)
+    s.roads_px = road_lines(a, s.puck, top, bottom)
     return s
 
 
@@ -328,6 +480,23 @@ def estimate_scale(s: Screen, width_px: int, dist_m: int | None) -> float | None
 DEFAULT_M_PER_PX = 1.0
 
 
+def _frame(s: Screen, width_px: int, m_per_px: float, align: bool):
+    """Pixel -> contract metres around the puck, turned so the first ~40 m of route point up (see map_metres)."""
+    k = m_per_px * REF_W / width_px
+    px, py = s.puck
+    c, sn = 1.0, 0.0
+    if align and s.route_px:
+        pts = [((x - px) * k, (py - y) * k) for x, y in s.route_px]
+        ref = next((p for p in pts if math.hypot(*p) >= 40), pts[-1])
+        ang = math.atan2(ref[0], ref[1])  # clockwise from up
+        c, sn = math.cos(ang), math.sin(ang)
+
+    def f(x, y):
+        mx, my = (x - px) * k, (py - y) * k
+        return round(mx * c - my * sn), round(mx * sn + my * c)
+    return f
+
+
 def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, align: bool = True) -> list[tuple[int, int]]:
     """Route pixels -> contract metres (x right, y forward) around the puck.
 
@@ -336,14 +505,37 @@ def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, ali
     m_per_px depends on Google's zoom, which the screen does not state: an estimate (see README)."""
     if not s.puck or not s.route_px:
         return []
-    k = m_per_px * REF_W / width_px
-    pts = [((x - s.puck[0]) * k, (s.puck[1] - y) * k) for x, y in s.route_px]
-    if align:
-        ref = next((p for p in pts if math.hypot(*p) >= 40), pts[-1])
-        ang = math.atan2(ref[0], ref[1])  # clockwise from up
-        c, sn = math.cos(ang), math.sin(ang)
-        pts = [(x * c - y * sn, x * sn + y * c) for x, y in pts]
-    return [(round(x), round(y)) for x, y in pts]
+    f = _frame(s, width_px, m_per_px, align)
+    return [f(x, y) for x, y in s.route_px]
+
+
+def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, reach_m: int = 330,
+                max_points: int = 90) -> list[list[tuple[int, int]]]:
+    """Other roads in the route's frame: polylines cut to reach_m around the rider, nearest first, max_points in all."""
+    if not s.puck or not s.roads_px:
+        return []
+    f = _frame(s, width_px, m_per_px, True)
+    out, budget = [], max_points
+    for ln in s.roads_px:
+        cur: list[tuple[int, int]] = []
+        for x, y in ln:
+            p = f(x, y)
+            if abs(p[0]) <= reach_m and abs(p[1]) <= reach_m:
+                cur.append(p)
+                continue
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+        if len(cur) >= 2:
+            out.append(cur)
+    res = []
+    for ln in out:
+        if budget < 2:
+            break
+        ln = ln[:budget]
+        res.append(ln)
+        budget -= len(ln)
+    return res
 
 
 # ---- text from Vision OCR ---------------------------------------------------------------------------------------

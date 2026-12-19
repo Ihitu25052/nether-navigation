@@ -43,12 +43,17 @@ def frame(night: bool, arrow: str, then: str | None, route, w=390, h=844):
         d.line([(ax, ay + 16), (ax + s * 14, ay + 16)], fill=WHITE, width=5)
         d.polygon([(ax + s * 12, ay + 8), (ax + s * 22, ay + 16), (ax + s * 12, ay + 24)], fill=WHITE)
     d.text((24, 110), "200m", fill=WHITE)
+    road = (80, 105, 135) if night else (150, 166, 182)
+    for r in ROADS:
+        d.line(r, fill=road, width=5 if night else 7)
     d.line(route, fill=line, width=10)
     if not night:
         px, py = route[0]
         d.polygon([(px, py - 14), (px - 10, py + 10), (px + 10, py + 10)], fill=(13, 83, 255))
     return im
 
+
+ROADS = [[(0, 300), (389, 330)], [(60, 200), (70, 800)], [(250, 560), (389, 700)], [(300, 220), (340, 600)]]
 
 CASES = [
     ("day_straight_then_right", False, "straight", "right", [(195, 652), (195, 400), (330, 380)]),
@@ -68,7 +73,9 @@ def main():
                     "want": {"arrow": arrow, "then": then},
                     "py": {"arrow": s.arrow, "then": s.then_arrow, "puck": s.puck, "route": s.route_px,
                            "banner": [s.banner.x0, s.banner.y0, s.banner.x1, s.banner.y1] if s.banner else None,
-                           "map": g.map_metres(s, im.size[0])}})
+                           "map": g.map_metres(s, im.size[0]), "roads": s.roads_px,
+                           "road_m": g.road_metres(s, im.size[0])}})
+        assert len(s.roads_px) >= 3, (name, s.roads_px)
         assert s.arrow == arrow and s.then_arrow == then, (name, s.arrow, s.then_arrow)
     dst = Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/gscreen-golden.json"
     dst.write_text(json.dumps(out))

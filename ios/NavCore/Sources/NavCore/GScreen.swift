@@ -51,6 +51,8 @@ public struct ScreenReading: Sendable {
     public var puck: (x: Double, y: Double)?
     /// Route line from the marker forward, screen pixels.
     public var route: [(x: Int, y: Int)] = []
+    /// Other roads around it, pixel polylines (faint lines on the watch's mini map).
+    public var roads: [[(x: Int, y: Int)]] = []
 }
 
 public enum GScreen {
@@ -84,6 +86,7 @@ public enum GScreen {
         let p = findPuck(img, top: top)
         s.puck = p
         s.route = routePoints(img, puck: p, top: top, bottom: bottom)
+        s.roads = roadLines(img, puck: p, top: top, bottom: bottom)
         return s
     }
 
@@ -298,18 +301,227 @@ public enum GScreen {
     }
 
     /// Route pixels -> contract metres (x right, y forward), turned so the first ~40 m point straight up.
-    public static func mapMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
-                                 align: Bool = true) -> [(Int, Int)] {
-        guard let p = s.puck, !s.route.isEmpty else { return [] }
+    /// Pixel -> contract metres around the puck, turned so the first ~40 m of route point up (gscreen._frame).
+    static func frame(_ s: ScreenReading, width: Int, metresPerPx: Double, align: Bool) -> ((Int, Int) -> (Int, Int))? {
+        guard let p = s.puck else { return nil }
         let k = metresPerPx * refW / Double(width)
-        var pts = s.route.map { ((Double($0.x) - p.x) * k, (p.y - Double($0.y)) * k) }
-        if align {
+        var c = 1.0, sn = 0.0
+        if align, !s.route.isEmpty {
+            let pts = s.route.map { ((Double($0.x) - p.x) * k, (p.y - Double($0.y)) * k) }
             let ref = pts.first { hypot($0.0, $0.1) >= 40 } ?? pts[pts.count - 1]
             let ang = atan2(ref.0, ref.1)
-            let c = cos(ang), sn = sin(ang)
-            pts = pts.map { ($0.0 * c - $0.1 * sn, $0.0 * sn + $0.1 * c) }
+            c = cos(ang)
+            sn = sin(ang)
         }
-        return pts.map { (pyRound($0.0), pyRound($0.1)) }
+        return { x, y in
+            let mx = (Double(x) - p.x) * k, my = (p.y - Double(y)) * k
+            return (pyRound(mx * c - my * sn), pyRound(mx * sn + my * c))
+        }
+    }
+
+    public static func mapMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
+                                 align: Bool = true) -> [(Int, Int)] {
+        guard !s.route.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: align) else { return [] }
+        return s.route.map { f($0.x, $0.y) }
+    }
+
+    /// Other roads in the route's frame: cut to reachM around the rider, nearest first, maxPoints in all.
+    public static func roadMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
+                                  reachM: Int = 330, maxPoints: Int = 90) -> [[(Int, Int)]] {
+        guard !s.roads.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: true) else { return [] }
+        var out: [[(Int, Int)]] = []
+        for ln in s.roads {
+            var cur: [(Int, Int)] = []
+            for q in ln {
+                let p = f(q.x, q.y)
+                if abs(p.0) <= reachM, abs(p.1) <= reachM { cur.append(p); continue }
+                if cur.count >= 2 { out.append(cur) }
+                cur = []
+            }
+            if cur.count >= 2 { out.append(cur) }
+        }
+        var res: [[(Int, Int)]] = [], budget = maxPoints
+        for ln in out {
+            if budget < 2 { break }
+            let cut = Array(ln.prefix(budget))
+            res.append(cut)
+            budget -= cut.count
+        }
+        return res
+    }
+
+    // MARK: other roads
+
+    /// Day theme: most of the map near-white; night: dark navy.
+    static func isDay(_ img: RGBAImage, top: Int, bottom: Int) -> Bool {
+        var n = 0, w = 0
+        for y in stride(from: top, to: bottom, by: 8) {
+            for x in stride(from: 0, to: img.width, by: 8) {
+                n += 1
+                if white(img.rgb(x, y)) { w += 1 }
+            }
+        }
+        return n > 0 && Double(w) / Double(n) > 0.3
+    }
+
+    /// Other roads, blue-grey (gscreen.road_mask).
+    static func road(_ c: (Int, Int, Int), day: Bool) -> Bool {
+        let (r, g, b) = c
+        if day { return r >= 120 && r <= 190 && b - r >= 12 && b - r <= 50 && g >= r && g <= b + 4 }
+        return r >= 50 && r <= 125 && g >= 75 && g <= 140 && b >= 100 && b <= 170 && b - r >= 25 && b - r <= 70
+    }
+
+    /// Douglas-Peucker: keeps the points that bend the line by more than tol pixels.
+    static func simplify(_ pts: [(x: Int, y: Int)], _ tol: Double) -> [(x: Int, y: Int)] {
+        guard pts.count >= 3 else { return pts }
+        let a = pts[0], z = pts[pts.count - 1]
+        let dx = Double(z.x - a.x), dy = Double(z.y - a.y), n = hypot(dx, dy)
+        var best = -1.0, bi = 0
+        for i in 1..<(pts.count - 1) {
+            let x = Double(pts[i].x - a.x), y = Double(pts[i].y - a.y)
+            let d = n > 0 ? abs(dy * x - dx * y) / n : hypot(x, y)
+            if d > best { best = d; bi = i }
+        }
+        if best <= tol { return [a, z] }
+        return Array(simplify(Array(pts[...bi]), tol).dropLast()) + simplify(Array(pts[bi...]), tol)
+    }
+
+    struct Cell: Hashable { let i: Int, j: Int }
+
+    /// The roads around the route as pixel polylines (gscreen.road_lines): cells with a little road colour get a
+    /// node, neighbouring nodes are joined where the colour runs between them, chains are straightened.
+    static func roadLines(_ img: RGBAImage, puck p: (x: Double, y: Double), top: Int, bottom: Int,
+                          maxLines: Int = 40) -> [[(x: Int, y: Int)]] {
+        let W = img.width, H = img.height
+        let C = max(8, pyRound(40 * Double(W) / refW))
+        let day = isDay(img, top: top, bottom: bottom)
+        func on(_ x: Int, _ y: Int) -> Bool {
+            guard y >= top, y < bottom, x >= 0, x < W else { return false }
+            let c = img.rgb(x, y)
+            return road(c, day: day) && !route(c)
+        }
+        let cols = W / C, rows = max(0, (bottom - top) / C)
+        let side = (C + 1) / 2
+        var node: [Cell: (x: Int, y: Int)] = [:]
+        var order: [Cell] = []
+        for j in 0..<rows {
+            for i in 0..<cols {
+                let y0 = top + j * C, x0 = i * C
+                var n = 0, sx = 0, sy = 0
+                for jj in 0..<side { for ii in 0..<side where on(x0 + 2 * ii, y0 + 2 * jj) { n += 1; sx += ii; sy += jj } }
+                let size = Double(side * side)
+                if Double(n) < 0.03 * size || Double(n) > 0.6 * size { continue }
+                let cx = x0 + 2 * pyRound(Double(sx) / Double(n)), cy = y0 + 2 * pyRound(Double(sy) / Double(n))
+                let ddx = Double(cx) - p.x, ddy = Double(cy) - p.y
+                if ddx * ddx + ddy * ddy < (1.5 * Double(C)) * (1.5 * Double(C)) { continue }
+                node[Cell(i: i, j: j)] = (cx, cy)
+                order.append(Cell(i: i, j: j))
+            }
+        }
+        func near(_ x: Int, _ y: Int) -> Bool {
+            for yy in stride(from: max(0, y - 2), to: min(H, y + 3), by: 2) {
+                for xx in stride(from: max(0, x - 2), to: min(W, x + 3), by: 2) where on(xx, yy) { return true }
+            }
+            return false
+        }
+        func joined(_ a: (x: Int, y: Int), _ b: (x: Int, y: Int)) -> Bool {
+            var k = 0
+            for t in 1...8 {
+                let x = pyRound(Double(a.x) + Double(b.x - a.x) * Double(t) / 9)
+                let y = pyRound(Double(a.y) + Double(b.y - a.y) * Double(t) / 9)
+                if near(x, y) { k += 1 }
+            }
+            return k >= 7
+        }
+        var adj: [Cell: [Cell]] = [:]
+        for c in order { adj[c] = [] }
+        func link(_ u: Cell, _ v: Cell) { adj[u]!.append(v); adj[v]!.append(u) }
+        for c in order {
+            for d in [(1, 0), (0, 1)] {
+                let v = Cell(i: c.i + d.0, j: c.j + d.1)
+                if let q = node[v], joined(node[c]!, q) { link(c, v) }
+            }
+        }
+        for c in order {
+            for di in [1, -1] {
+                let v = Cell(i: c.i + di, j: c.j + 1)
+                guard let q = node[v], joined(node[c]!, q) else { continue }
+                let via = [Cell(i: c.i + di, j: c.j), Cell(i: c.i, j: c.j + 1)]
+                if via.contains(where: { w in adj[w].map { $0.contains(c) && $0.contains(v) } ?? false }) { continue }
+                link(c, v)
+            }
+        }
+        func key(_ a: Cell, _ b: Cell) -> [Cell] { (a.j, a.i) < (b.j, b.i) ? [a, b] : [b, a] }
+        var seen = Set<[Cell]>()
+        var chains: [[Cell]] = []
+        let starts = order.filter { adj[$0]!.count != 2 } + order
+        for start in starts {
+            for nxt in adj[start]!.sorted(by: { ($0.j, $0.i) < ($1.j, $1.i) }) {
+                if seen.contains(key(start, nxt)) { continue }
+                var chain = [start], prev = start, cur = nxt
+                seen.insert(key(prev, cur))
+                while true {
+                    chain.append(cur)
+                    let a = adj[cur]!
+                    if a.count != 2 { break }
+                    let n2 = a[1] == prev ? a[0] : a[1]
+                    if seen.contains(key(cur, n2)) { break }
+                    seen.insert(key(cur, n2))
+                    prev = cur
+                    cur = n2
+                }
+                chains.append(chain)
+            }
+        }
+        // a thick road gives a ladder of small squares: drop the small loops, keep one of two parallel chains,
+        // then join chains end to end where exactly two meet
+        func smallLoop(_ c: [Cell]) -> Bool {
+            let xs = c.map { node[$0]!.x }, ys = c.map { node[$0]!.y }
+            return c[0] == c[c.count - 1]
+                && Double(max(xs.max()! - xs.min()!, ys.max()! - ys.min()!)) < 2.5 * Double(C)
+        }
+        chains = chains.filter { !smallLoop($0) }
+        var kept: [[Cell]] = []
+        var pairs = Set<Set<Cell>>()
+        for c in chains {
+            let k: Set<Cell> = [c[0], c[c.count - 1]]
+            if c[0] != c[c.count - 1], pairs.contains(k) { continue }
+            pairs.insert(k)
+            kept.append(c)
+        }
+        chains = kept
+        var merged = true
+        while merged {
+            merged = false
+            for k in order {
+                let ends = chains.indices.filter { chains[$0][0] != chains[$0].last! && (chains[$0][0] == k || chains[$0].last! == k) }
+                if ends.count != 2 { continue }
+                var a = chains[ends[0]], b = chains[ends[1]]
+                if a[0] == k { a.reverse() }
+                if b.last! == k { b.reverse() }
+                if a[0] == b.last! { continue }
+                chains = chains.indices.filter { !ends.contains($0) }.map { chains[$0] } + [a + b.dropFirst()]
+                merged = true
+                break
+            }
+        }
+        var lines: [[(x: Int, y: Int)]] = []
+        for chain in chains {
+            let ch = chain.map { node[$0]! }
+            var len = 0.0
+            for i in 1..<ch.count { len += hypot(Double(ch[i].x - ch[i - 1].x), Double(ch[i].y - ch[i - 1].y)) }
+            if len < 1.5 * Double(C) { continue }
+            let ln = simplify(ch, 0.35 * Double(C))
+            let z = ln[ln.count - 1]
+            if ln.count <= 3, hypot(Double(z.x - ln[0].x), Double(z.y - ln[0].y)) < Double(C) { continue }
+            lines.append(ln)
+        }
+        func d2(_ ln: [(x: Int, y: Int)]) -> Double {
+            ln.map { (Double($0.x) - p.x) * (Double($0.x) - p.x) + (Double($0.y) - p.y) * (Double($0.y) - p.y) }.min()!
+        }
+        let ranked = lines.enumerated().map { ($0.offset, d2($0.element)) }
+            .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
+        return ranked.prefix(maxLines).map { lines[$0.0] }
     }
 }
 

@@ -20,13 +20,16 @@ class Report:
     footer_lines: list[str]
     puck: tuple[float, float] | None
     route: list[tuple[int, int]] = field(default_factory=list)
+    roads: list[list[tuple[int, int]]] = field(default_factory=list)
 
     def screen(self) -> g.Screen:
-        return g.Screen(arrow=self.arrow, then_arrow=self.then_arrow, puck=self.puck, route_px=list(self.route))
+        return g.Screen(arrow=self.arrow, then_arrow=self.then_arrow, puck=self.puck, route_px=list(self.route),
+                        roads_px=[list(ln) for ln in self.roads])
 
 
 class ScreenGuidance:
     STATUS_EVERY = 5
+    ROADS_EVERY = 2  # roads change slowly: every 2nd map (1 s at 2 fps) keeps the link free
     MAP_SCALE = 300
 
     def __init__(self, encoder: Encoder | None = None, pre_m: int = 200, now_m: int = 30):
@@ -41,6 +44,7 @@ class ScreenGuidance:
         self.m_per_px = g.DEFAULT_M_PER_PX
         self.step = 0
         self.n = 0
+        self.maps = 0
 
     def update(self, rep: Report) -> list[bytes]:
         if not rep.banner:
@@ -85,6 +89,9 @@ class ScreenGuidance:
             pts = g.map_metres(scr, rep.width, self.m_per_px)
             if len(pts) >= 2:
                 out += self.enc.map_segments(pts, self.MAP_SCALE)
+                self.maps += 1
+                if self.maps % self.ROADS_EVERY == 1:
+                    out += self.enc.roads(g.road_metres(scr, rep.width, self.m_per_px), self.MAP_SCALE)
         if self.state != prev or self.n % self.STATUS_EVERY == 1:
             out.append(self.enc.status(self.state, min(0xFFFF, self.footer.eta_min or 0),
                                        min(0xFFFFFFFF, r or 0), SOURCE_GOOGLE_SCREEN))
@@ -105,5 +112,7 @@ def synthetic_trip() -> list[Report]:
             ("straight", ["600m", "Đi thẳng"], "43 phút", "28 km · 21:43", straight),
             ("left", ["150m", "Rẽ trái vào Ngõ 233 Liên Hà"], "1 phút", "150 m · 21:43", up_right),
             ("left", ["20m", "Rẽ trái vào Ngõ 233 Liên Hà"], "1 phút", "20 m · 21:44", near)]
-    return [Report(390, 844, True, a, None, lines, [eta, rem], (195.0, 650.0), route)
-            for a, lines, eta, rem, route in rows]
+    # a cross street at the turn and a side street on the left (pixels, like road_lines)
+    roads = [[(60, 470), (195, 472), (389, 455)], [(120, 700), (122, 560), (125, 300)]]
+    return [Report(390, 844, True, a, None, lines, [eta, rem], (195.0, 650.0), route, roads if i % 3 != 2 else [])
+            for i, (a, lines, eta, rem, route) in enumerate(rows)]

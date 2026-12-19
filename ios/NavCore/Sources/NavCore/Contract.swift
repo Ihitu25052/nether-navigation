@@ -5,7 +5,8 @@ import Foundation
 // The watch app (watch/nav_dyn.rs) answers each message with an ACK (0x81).
 
 public enum MsgType: UInt8 {
-    case maneuver = 0x01, mapSeg = 0x02, alert = 0x03, status = 0x04, settings = 0x05, query = 0x06, ack = 0x81
+    case maneuver = 0x01, mapSeg = 0x02, alert = 0x03, status = 0x04, settings = 0x05, query = 0x06, roads = 0x07
+    case ack = 0x81
 }
 
 public enum ManeuverKind: String, CaseIterable, Sendable {
@@ -85,6 +86,10 @@ public enum Contract {
     public static let pointsPerSeg = 30
     /// The watch's route buffer.
     public static let maxPoints = 64
+    /// Watch buffer for other roads (ROADS, v0.1), separators included.
+    public static let maxRoadPoints = 96
+    /// Between two road lines.
+    public static let penUp: (Int16, Int16) = (-32768, -32768)
 
     private static let viFrom = Array("àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
         + "ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ")
@@ -154,6 +159,33 @@ public struct Encoder: Sendable {
                 p.le16(UInt16(bitPattern: y))
             }
             out.append(try msg(.mapSeg, p))
+        }
+        return out
+    }
+
+    /// Other roads (metres, the route's frame), drawn faintly under it; pen-up between lines. Empty clears them.
+    public mutating func roads(_ lines: [[(Int, Int)]], scale: UInt16) throws -> [Data] {
+        var pts: [(Int16, Int16)] = []
+        for line in lines {
+            let ln = line.map { (Int16(clamping: Swift.max(-32767, $0.0)), Int16(clamping: Swift.max(-32767, $0.1))) }
+            if ln.count < 2 || pts.count + ln.count + (pts.isEmpty ? 0 : 1) > Contract.maxRoadPoints { continue }
+            if !pts.isEmpty { pts.append(Contract.penUp) }
+            pts += ln
+        }
+        var chunks = stride(from: 0, to: pts.count, by: Contract.pointsPerSeg).map {
+            Array(pts[$0..<Swift.min($0 + Contract.pointsPerSeg, pts.count)])
+        }
+        if chunks.isEmpty { chunks = [[]] }
+        var out: [Data] = []
+        for (part, chunk) in chunks.enumerated() {
+            var p: [UInt8] = [UInt8(part << 4 | chunks.count)]
+            p.le16(scale)
+            p.append(UInt8(chunk.count))
+            for (x, y) in chunk {
+                p.le16(UInt16(bitPattern: x))
+                p.le16(UInt16(bitPattern: y))
+            }
+            out.append(try msg(.roads, p))
         }
         return out
     }
