@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import fixtures  # noqa: E402
 import guidance as gd  # noqa: E402
 import navcontract as nc  # noqa: E402
+import screen_guidance as sg  # noqa: E402
 
 
 def trip(name, rj, **kw):
@@ -49,8 +50,11 @@ def main():
     text = {"rt": [[s, list(gd.text_kind(s)), gd.road_from(s)] for s in [
         "Tại vòng xuyến, đi theo lối ra thứ 2", "At the roundabout, take the 3rd exit",
         "Rẽ phải vào Nguyễn Huệ", "Turn left onto Ham Nghi Street.", "Đi về phía bắc trên Lê Lợi", "Continue"]]}
+    sgd = sg.ScreenGuidance()
+    screen = [{"arrow": r.arrow, "banner_lines": r.banner_lines, "footer_lines": r.footer_lines, "puck": r.puck,
+               "route": r.route, "msgs": [m.hex() for m in sgd.update(r)]} for r in sg.synthetic_trip()]
     out = Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/golden.json"
-    out.write_text(json.dumps({"contract": contract(), "trips": trips, "text": text}, ensure_ascii=False))
+    out.write_text(json.dumps({"contract": contract(), "trips": trips, "text": text, "screen": screen}, ensure_ascii=False))
     print(out, out.stat().st_size)
 
 

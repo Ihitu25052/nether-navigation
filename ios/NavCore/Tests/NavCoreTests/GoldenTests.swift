@@ -121,3 +121,24 @@ final class GoldenTests: XCTestCase {
         XCTAssertEqual(got.first.flatMap { WatchWire.open(key, $0.body) }, Data([0xFF]) + msg)
     }
 }
+
+/// The Google-screen trip of tools/reference/screen_guidance.py: same reports, same bytes.
+final class ScreenGoldenTests: XCTestCase {
+    func testScreenTrip() throws {
+        let rows = GoldenTests.golden["screen"] as! [[String: Any]]
+        var g = ScreenGuidance()
+        for (i, row) in rows.enumerated() {
+            var r = ScreenReading()
+            r.banner = PixelBox(x0: 0, y0: 0, x1: 389, y1: 90)
+            r.arrow = (row["arrow"] as? String).flatMap(ManeuverKind.init(rawValue:))
+            let p = row["puck"] as! [Double]
+            r.puck = (p[0], p[1])
+            r.route = (row["route"] as! [[Int]]).map { ($0[0], $0[1]) }
+            let rep = ScreenReport(t: 0, width: 390, height: 844, reading: r,
+                                   bannerLines: row["banner_lines"] as! [String],
+                                   footerLines: row["footer_lines"] as! [String])
+            let got = try g.update(rep).map { $0.map { String(format: "%02x", $0) }.joined() }
+            XCTAssertEqual(got, row["msgs"] as! [String], "frame \(i)")
+        }
+    }
+}
