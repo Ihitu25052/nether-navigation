@@ -6,7 +6,7 @@ public enum Raster {
     public static let cell = 3, grid = 155, fitPx = 410
     static let me = (x: 233, y: 300)
     static let circle = (x: 233, y: 233, r: 205)
-    static let sub = 3, routeMin = 2, roadMin = 3, otherMin = 5, bgDiff = 36
+    static let sub = 3, routeMin = 2, roadMin = 2, otherMin = 5, bgDiff = 36, haloPx = 30
     public static let maxBytes = 6000
     static let blanks: [(Double, Double, Double, Double)] = [(0.80, 0.42, 1.00, 0.745), (0.62, 0.755, 1.00, 0.845),
                                                              (0.00, 0.755, 0.20, 0.86)]
@@ -64,7 +64,10 @@ public enum Raster {
                         if gx >= 0, gx < W, gy >= 0, gy < H { n[cls(gx, gy)] += 1 }
                     }
                 }
-                let v: UInt8 = n[3] >= routeMin ? 3 : n[2] >= roadMin ? 2 : n[1] + n[2] + n[3] >= otherMin ? 1 : 0
+                let hx = X - me.x, hy = Y - me.y
+                let halo = hx * hx + hy * hy <= haloPx * haloPx // Google's marker halo: a grey disk, not a road
+                let v: UInt8 = n[3] >= routeMin ? 3 : halo ? 1 : n[2] >= roadMin ? 2
+                    : n[1] + n[2] + n[3] >= otherMin ? 1 : 0
                 out[j * grid + i] = v
             }
         }
@@ -90,7 +93,8 @@ public enum Raster {
 
     /// The coded picture of one frame, or nil (no marker, or too long for the watch).
     public static func frame(_ img: RGBAImage, reading s: ScreenReading, zoom: Double = 1) -> [UInt8]? {
-        guard let p = s.puck else { return nil }
+        // no banner, or a small one: Google is not full screen (app switcher, picture in picture)
+        guard let p = s.puck, let b = s.banner, Double(b.w) >= Double(img.width) * 0.85 else { return nil }
         let top = (s.chip ?? s.banner).map { $0.y1 + 1 } ?? 0
         let bottom = Int(Double(img.height) * 0.86)
         let data = encode(cells(img, puck: p, top: top, bottom: bottom, zoom: zoom))

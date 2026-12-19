@@ -10,6 +10,8 @@ import WatchWire
     @Published private(set) var state: State = .off
     @Published private(set) var lastAck: Ack?
     @Published private(set) var sent = 0
+    /// Google pictures (SCREEN) sent whole.
+    @Published private(set) var pictures = 0
     /// 0…1 while the bundled nav-dyn package goes onto the watch.
     @Published private(set) var installing: Double?
     @Published private(set) var installResult: String?
@@ -110,14 +112,17 @@ import WatchWire
 
     func send(_ msgs: [Data]) {
         guard state == .ready, installing == nil, !msgs.isEmpty else { return }
-        // a new Google picture replaces one still waiting (the watch drops a half-sent one at the next part 0)
+        // a Google picture on its way is finished first: a newer one is skipped meanwhile (replacing it would cut
+        // every picture short on a slow link, and the watch would never show one)
         let isScreen: (Data) -> Bool = { $0.first == MsgType.screen.rawValue }
-        if msgs.contains(where: isScreen) { queue.removeAll(where: isScreen) }
+        var msgs = msgs
+        if queue.contains(where: isScreen) { msgs.removeAll(where: isScreen) }
+        guard !msgs.isEmpty else { return }
         queue += msgs
-        // a backlog only happens when the link is slow: keep turns, alerts and status, drop stale map and road frames
-        if queue.count > 12 {
-            let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue
-                || $0.first == MsgType.screen.rawValue }
+        // a backlog only happens when the link is slow: keep turns, alerts, status and the picture, drop stale map
+        // and road frames
+        let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue }
+        if queue.filter({ !isScreen($0) }).count > 12 {
             queue = queue.filter { !isMap($0) } + msgs.filter(isMap)
         }
         pump()
@@ -132,6 +137,7 @@ import WatchWire
                 do {
                     try await s.send(m)
                     sent += 1
+                    if m.count >= 7, m[0] == MsgType.screen.rawValue, m[5] + 1 == m[6] { pictures += 1 }
                     if !appOpen {
                         appOpen = true
                         onAppReturned?()

@@ -214,6 +214,9 @@ struct SettingsView: View {
                     case .ready:
                         LabeledContent("Trạng thái", value: "Đã kết nối")
                         LabeledContent("Tin đã gửi", value: "\(model.watch.sent)")
+                        if model.mapStyle == "screen" {
+                            LabeledContent("Ảnh Google đã gửi", value: "\(model.watch.pictures)")
+                        }
                         if let a = model.watch.lastAck {
                             LabeledContent("Đồng hồ rung", value: a.vibrateOn ? "bật" : "tắt")
                             LabeledContent("Đồng hồ đã rung", value: "\(a.played) lần")

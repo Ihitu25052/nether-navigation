@@ -23,9 +23,10 @@ ME = (233, 300)     # the rider on the watch
 CIRCLE = (233, 233, 205)
 SUB = 3             # samples per cell side
 ROUTE_MIN = 2       # of SUB*SUB samples: a cell is route with this many route samples,
-ROAD_MIN = 3        # road with this many road samples,
+ROAD_MIN = 2        # road with this many road samples (Google's roads are about one cell wide),
 OTHER_MIN = 5       # other with this many non-background samples
 BG_DIFF = 36        # |dr|+|dg|+|db| from the background colour that counts as "other"
+HALO_PX = 30        # watch pixels around the rider: Google's blue marker halo is a grey disk, not a road
 MAX_BYTES = 6000    # the watch keeps this much (a frame that codes longer is not sent)
 # Google's buttons over the map (fractions of width, height): compass/search/mute/routes, report, speed
 BLANKS = ((0.80, 0.42, 1.00, 0.745), (0.62, 0.755, 1.00, 0.845), (0.00, 0.755, 0.20, 0.86))
@@ -83,6 +84,8 @@ def cells(a, puck, top: int, bottom: int, zoom: float = 1.0) -> np.ndarray:
                         n[c[gy, gx]] += 1
             if n[3] >= ROUTE_MIN:
                 out[j, i] = 3
+            elif (X - ME[0]) ** 2 + (Y - ME[1]) ** 2 <= HALO_PX * HALO_PX:
+                out[j, i] = 1  # a plain grey disk, as Google's halo
             elif n[2] >= ROAD_MIN:
                 out[j, i] = 2
             elif n[1] + n[2] + n[3] >= OTHER_MIN:
@@ -115,8 +118,8 @@ def frame(img, s: g.Screen | None = None, zoom: float = 1.0) -> bytes | None:
     """The coded picture of one Google frame, or None (no map on screen, or too long for the watch)."""
     a = g.rgb(img)
     s = s or g.read(img)
-    if not s.puck:
-        return None
+    if not s.puck or not s.banner or s.banner.w < a.shape[1] * 0.85:
+        return None  # no banner, or a small one: Google is not full screen (app switcher, picture in picture)
     H = a.shape[0]
     top = (s.chip or s.banner).y1 + 1 if s.banner else 0
     bottom = int(H * 0.86)
