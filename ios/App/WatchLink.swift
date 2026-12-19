@@ -17,6 +17,16 @@ import WatchWire
     @Published private(set) var appOpen = true
     /// Nav came back on the watch: send it everything it needs again (settings, the OSM base).
     var onAppReturned: (() -> Void)?
+    /// The link came up (also after an automatic reconnect): send settings and the map base again.
+    var onConnected: (() -> Void)?
+    /// When the next automatic reconnect runs (nil: none planned).
+    @Published private(set) var retryAt: Date?
+
+    /// The user wants the watch: set by connect(), cleared only by the "Ngắt kết nối" button.
+    private var wanted = false
+    private var retryTask: Task<Void, Never>?
+    private var attempt = 0
+    private static let retryDelays: [Double] = [2, 5, 10, 20, 30] // seconds, then every 30 s
 
     private var ble: BLELink?
     private var session: KSession?
@@ -24,29 +34,78 @@ import WatchWire
     private var pumping = false
     private var reader: Task<Void, Never>?
 
+    /// Connects now; while it fails or the link drops later, tries again on its own (2, 5, 10, 20, then every
+    /// 30 s) until the user taps "Ngắt kết nối".
     func connect() async {
-        guard state != .connecting else { return }
+        guard state != .connecting, state != .ready else { return }
+        wanted = true
+        retryTask?.cancel()
+        retryTask = nil
+        retryAt = nil
         state = .connecting
         do {
             let link = ble ?? BLELink()
             ble = link
+            link.onDisconnect = { [weak self] in
+                Task { @MainActor in self?.linkLost("Đồng hồ đã ngắt kết nối.") }
+            }
             try await link.connect(scan: true)
             let (s, _) = try await KSession.open(link: link)
             session = s
             state = .ready
+            attempt = 0
+            appOpen = true
             startReading(s)
+            onConnected?()
         } catch {
             state = .failed(error.localizedDescription)
+            scheduleRetry()
         }
     }
 
+    /// The app came to the front: if the watch should be connected and is not, try now instead of waiting.
+    func wake() {
+        guard wanted, state != .ready, state != .connecting else { return }
+        Task { await connect() }
+    }
+
     func disconnect() {
+        wanted = false
+        retryTask?.cancel()
+        retryTask = nil
+        retryAt = nil
         reader?.cancel()
         reader = nil
         session = nil
         ble?.disconnect()
         queue.removeAll()
         state = .off
+    }
+
+    /// The link broke under a working session (watch out of range, Bluetooth off, a write failed).
+    private func linkLost(_ why: String) {
+        guard state == .ready else { return }
+        reader?.cancel()
+        reader = nil
+        session = nil
+        queue.removeAll()
+        state = .failed(why)
+        ble?.disconnect()
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
+        guard wanted, retryTask == nil else { return }
+        let delay = Self.retryDelays[min(attempt, Self.retryDelays.count - 1)]
+        attempt += 1
+        retryAt = Date().addingTimeInterval(delay)
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            self.retryAt = nil
+            await self.connect()
+        }
     }
 
     func send(_ msgs: [Data]) {
@@ -78,8 +137,7 @@ import WatchWire
                     appOpen = false
                     queue.removeAll()
                 } catch {
-                    state = .failed(error.localizedDescription)
-                    queue.removeAll()
+                    linkLost(error.localizedDescription)
                 }
             }
             pumping = false

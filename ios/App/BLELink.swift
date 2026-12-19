@@ -53,6 +53,9 @@ final class BLELink: NSObject, Link, @unchecked Sendable {
     /// Bluefy's picker does, for up to 10 s.
     @MainActor func connect(scan: Bool = false) async throws {
         if central.state != .poweredOn { try await wait() }
+        // a reconnect starts clean: the old peripheral would make didDiscover ignore the watch
+        peripheral = nil
+        chars = [:]
         var found = central.retrieveConnectedPeripherals(withServices: [Self.service]).first
         if found == nil, scan {
             central.scanForPeripherals(withServices: nil)

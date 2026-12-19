@@ -66,8 +66,11 @@ mod device {
     // Vibration patterns: (duty permille, ms) steps, ending with the motor off. 31 Hz = stock motor PWM.
     const HZ: u16 = 31;
     const P_PRE: &[(u16, u32)] = &[(800, 150), (0, 0)];
-    const P_NOW: &[(u16, u32)] = &[(800, 150), (0, 120), (800, 150), (0, 0)];
     const P_LONG: &[(u16, u32)] = &[(800, 400), (0, 0)];
+    // At the turn (NOW alert, ~30 m): double pulses again and again until the turn is passed.
+    const P_BUZZ: &[(u16, u32)] = &[(800, 150), (0, 120), (800, 150), (0, 350)];
+    const BUZZ_MAX_MS: u32 = 20000; // never longer than this
+    const BUZZ_STOP_M: u32 = 60;    // a turn this far away (the next one) ends it
 
     struct Line { buf: [u8; 40], len: usize }
     impl Line {
@@ -121,6 +124,7 @@ mod device {
         pattern: &'static [(u16, u32)],
         step: usize,
         step_end: u32,
+        buzz_from: Option<u32>, // continuous vibration since (ms)
     }
 
     fn le16(b: &[u8], i: usize) -> u16 { u16::from_le_bytes([b[i], b[i + 1]]) }
@@ -430,8 +434,9 @@ mod device {
         }
 
         fn alert(&mut self, api: &Api, pattern: u8) {
-            let p = match pattern { 1 => P_PRE, 2 | 3 => P_NOW, _ => P_LONG };
+            let p = match pattern { 1 => P_PRE, 2 | 3 => P_BUZZ, _ => P_LONG };
             if !self.vibrate_on { self.suppressed = self.suppressed.wrapping_add(1); return; }
+            self.buzz_from = if p == P_BUZZ { Some(api.now()) } else { None };
             let rc = api.vibrate(p[0].0, HZ);
             if rc == 0 {
                 self.played = self.played.wrapping_add(1);
@@ -448,7 +453,17 @@ mod device {
             let now = api.now();
             if (now.wrapping_sub(self.step_end) as i32) < 0 { return Some(self.step_end.wrapping_sub(now)); }
             self.step += 1;
-            if self.step >= self.pattern.len() { self.pattern = &[]; let _ = api.vibrate(0, HZ); return None; }
+            if self.step >= self.pattern.len() {
+                let buzzing = self.buzz_from.is_some_and(|t| now.wrapping_sub(t) < BUZZ_MAX_MS);
+                if buzzing && self.pattern == P_BUZZ {
+                    self.step = 0;
+                    let _ = api.vibrate(P_BUZZ[0].0, HZ);
+                    self.step_end = now.wrapping_add(P_BUZZ[0].1);
+                    return Some(P_BUZZ[0].1);
+                }
+                self.buzz_from = None;
+                self.pattern = &[]; let _ = api.vibrate(0, HZ); return None;
+            }
             let (duty, ms) = self.pattern[self.step];
             let _ = api.vibrate(duty, HZ);
             if ms == 0 { self.pattern = &[]; return None; }
@@ -456,7 +471,7 @@ mod device {
             Some(ms)
         }
 
-        fn motor_off(&mut self, api: &Api) { self.pattern = &[]; let _ = api.vibrate(0, HZ); }
+        fn motor_off(&mut self, api: &Api) { self.buzz_from = None; self.pattern = &[]; let _ = api.vibrate(0, HZ); }
 
         /// Applies one host message; true if the screen must be redrawn.
         fn apply(&mut self, api: &Api, m: &[u8]) -> bool {
@@ -464,6 +479,10 @@ mod device {
             let (t, body) = (m[0], &m[4..]);
             match t {
                 T_MANEUVER if body.len() >= 11 => {
+                    // the turn is behind us: a new kind of turn, or the next one far away
+                    if self.buzz_from.is_some() && (body[0].min(9) != self.kind || le32(body, 2) > BUZZ_STOP_M) {
+                        self.motor_off(api);
+                    }
                     self.have_maneuver = true;
                     self.kind = body[0].min(9);
                     self.exit = body[1];
@@ -580,7 +599,7 @@ mod device {
             osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_part: 0, osm_ready: false,
             view: (0, false, 4096, 0, 0, 0), view_ms: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), mode: 0,
-            played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0,
+            played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0, buzz_from: None,
         };
         let mut stored = [0u8; 8];
         if api.load(&mut stored) >= 3 && stored[0] == b'N' && stored[1] == 1 { nav.vibrate_on = stored[2] != 0; }
@@ -594,6 +613,8 @@ mod device {
             let mut redraw = false;
             match event.map(|e| e.kind) {
                 Some(BUTTON) => { nav.motor_off(api); api.keep_screen_on(false); return 0; }
+                // a tap while it buzzes only stops the buzz; otherwise it changes the view
+                Some(TOUCH_DOWN) | Some(CROWN) if nav.buzz_from.is_some() => nav.motor_off(api),
                 Some(TOUCH_DOWN) | Some(CROWN) => { nav.mode = (nav.mode + 1) % 4; redraw = true; }
                 Some(PAUSE) => {
                     nav.motor_off(api);

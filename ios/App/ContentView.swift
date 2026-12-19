@@ -213,15 +213,20 @@ struct SettingsView: View {
                         ProgressView("Đang kết nối…")
                     case let .failed(msg):
                         Text(msg).foregroundStyle(.red)
-                        Button("Thử lại") { model.connectWatch() }
+                        if let at = model.watch.retryAt {
+                            Text("Tự kết nối lại lúc \(at.formatted(date: .omitted, time: .standard))")
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Thử lại ngay") { model.connectWatch() }
                     case .off:
                         Button("Kết nối đồng hồ") { model.connectWatch() }
                     }
+                    Toggle("Tự kết nối đồng hồ khi mở app", isOn: $model.autoWatch)
                     NavInstallRow(watch: model.watch)
                 } header: {
                     Text("Đồng hồ CMF Watch Pro 2")
                 } footer: {
-                    Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Chỉ bấm Kết nối khi đã sẵn sàng; app iPhone vẫn dẫn đường được khi không có đồng hồ. Trước khi cài Nav, thoát Nav trên đồng hồ về mặt đồng hồ.")
+                    Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Khi mất kết nối, app tự kết nối lại (sau 2, 5, 10, 20 giây rồi mỗi 30 giây) cho tới khi bấm Ngắt kết nối; app iPhone vẫn dẫn đường được khi không có đồng hồ. Trước khi cài Nav, thoát Nav trên đồng hồ về mặt đồng hồ.")
                 }
                 Section("Bản đồ Apple (thử nghiệm)") {
                     Button("Tạo ảnh bản đồ Apple ở vị trí này") { model.exportAppleSnapshots() }

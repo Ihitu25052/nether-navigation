@@ -10,6 +10,8 @@ import UIKit
     // settings, kept between launches
     @AppStorage("vibrate") var vibrate = true { didSet { sendSettings() } }
     @AppStorage("keepAwake") var keepAwake = true { didSet { applyKeepAwake() } }
+    /// Connect to the watch when the app opens (it then reconnects on its own whenever the link drops).
+    @AppStorage("autoWatch") var autoWatch = true
     @AppStorage("mode") var modeRaw = MapKitProvider.Mode.motorbike.rawValue
     @AppStorage("preM") var preM = 200
     @AppStorage("nowM") var nowM = 30
@@ -78,6 +80,12 @@ import UIKit
             sendSettings()
             screenGuidance.resendBase()
         }
+        watch.onConnected = { [weak self] in
+            guard let self else { return }
+            sendSettings()
+            screenGuidance.resendBase()
+        }
+        if autoWatch { connectWatch() }
         screen.onReport = { [weak self] rep in
             Task { @MainActor in self?.feedScreen(rep) }
         }
@@ -354,10 +362,7 @@ import UIKit
     }
 
     func connectWatch() {
-        Task {
-            await watch.connect()
-            sendSettings()
-        }
+        Task { await watch.connect() } // settings go out from onConnected
     }
 
     private func applyKeepAwake() {
