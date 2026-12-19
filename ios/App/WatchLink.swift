@@ -10,6 +10,9 @@ import WatchWire
     @Published private(set) var state: State = .off
     @Published private(set) var lastAck: Ack?
     @Published private(set) var sent = 0
+    /// 0…1 while the bundled nav-dyn package goes onto the watch.
+    @Published private(set) var installing: Double?
+    @Published private(set) var installResult: String?
 
     private var ble: BLELink?
     private var session: KSession?
@@ -43,7 +46,7 @@ import WatchWire
     }
 
     func send(_ msgs: [Data]) {
-        guard state == .ready, !msgs.isEmpty else { return }
+        guard state == .ready, installing == nil, !msgs.isEmpty else { return }
         queue += msgs
         // a backlog only happens when the link is slow: keep turns, alerts and status, drop stale map and road frames
         if queue.count > 12 {
@@ -71,6 +74,49 @@ import WatchWire
                 }
             }
             pumping = false
+        }
+    }
+
+    /// The nav-dyn version inside this app (App/Resources/nav-dyn.wp2app).
+    static var bundledNav: PackageHeader? {
+        Bundle.main.url(forResource: "nav-dyn", withExtension: "wp2app")
+            .flatMap { try? Data(contentsOf: $0) }.flatMap(parseHeader)
+    }
+
+    /// Installs (or updates) nav-dyn from this app over the K session, as FMC Companion's "install from a file"
+    /// does: the stub refuses (BUSY) while nav-dyn is open on the watch.
+    func installNav() async {
+        guard installing == nil else { return }
+        installResult = nil
+        guard let url = Bundle.main.url(forResource: "nav-dyn", withExtension: "wp2app"),
+              let pkg = try? Data(contentsOf: url) else {
+            installResult = "Thiếu file nav-dyn trong app."
+            return
+        }
+        if state != .ready { await connect() }
+        guard state == .ready, let s = session else {
+            installResult = "Không kết nối được đồng hồ. Để đồng hồ gần iPhone rồi thử lại."
+            return
+        }
+        installing = 0
+        queue.removeAll()
+        while pumping { try? await Task.sleep(for: .milliseconds(50)) }
+        defer { installing = nil }
+        do {
+            let slot = try await WatchWire.install(s, package: pkg) { p in
+                Task { @MainActor [weak self] in self?.installing = p }
+            }
+            installResult = "Đã cài nav-dyn (ô \(slot + 1)). Mở Nav trên đồng hồ để dùng."
+        } catch InstallError.busy {
+            installResult = "Nav đang mở trên đồng hồ. Bấm nút bên cạnh để thoát về mặt đồng hồ, rồi bấm cài lại."
+        } catch InstallError.noFreeSlot(let n) {
+            installResult = "Cả \(n) ô ứng dụng trên đồng hồ đã đầy. Xoá bớt một app rồi thử lại."
+        } catch InstallError.wrongModel {
+            installResult = "Gói này không dành cho đồng hồ này."
+        } catch WireError.timeout {
+            installResult = "Đồng hồ không trả lời. Cần firmware FMC và App Loader (như khi cài qua Companion)."
+        } catch {
+            installResult = "Cài không được: \(error.localizedDescription)"
         }
     }
 

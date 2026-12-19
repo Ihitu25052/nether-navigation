@@ -64,6 +64,7 @@ jobs:
           app=build/Build/Products/Release-iphoneos/NetherNav.app
           test -d "$app"
           test -f "$app/PlugIns/NetherNavBroadcast.appex/NetherNavBroadcast"  # screen-reader extension embedded
+          test -f "$app/nav-dyn.wp2app"  # watch app, installed from Settings
           rm -rf Payload && mkdir Payload && cp -R "$app" Payload/
           ver=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")
           name="NetherNav-${ver}-${GITHUB_RUN_NUMBER}-unsigned.ipa"

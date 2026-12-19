@@ -12,7 +12,12 @@ targets:
   NetherNav:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+        excludes: ["Resources/*.wp2app"]
+      # nav-dyn for the watch, installed from Settings (WatchLink.installNav)
+      - path: App/Resources/nav-dyn.wp2app
+        buildPhase: resources
     dependencies:
       - package: NavCore
         product: NavCore
@@ -42,8 +47,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app
         PRODUCT_NAME: NetherNav
-        MARKETING_VERSION: "0.3.1"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.3.2"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
@@ -72,8 +77,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app.broadcast
         PRODUCT_NAME: NetherNavBroadcast
-        MARKETING_VERSION: "0.3.1"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.3.2"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO

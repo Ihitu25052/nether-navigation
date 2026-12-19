@@ -197,10 +197,11 @@ struct SettingsView: View {
                     case .off:
                         Button("Kết nối đồng hồ") { model.connectWatch() }
                     }
+                    NavInstallRow(watch: model.watch)
                 } header: {
                     Text("Đồng hồ CMF Watch Pro 2")
                 } footer: {
-                    Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Chỉ bấm Kết nối khi đã sẵn sàng; app iPhone vẫn dẫn đường được khi không có đồng hồ.")
+                    Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Chỉ bấm Kết nối khi đã sẵn sàng; app iPhone vẫn dẫn đường được khi không có đồng hồ. Trước khi cài Nav, thoát Nav trên đồng hồ về mặt đồng hồ.")
                 }
                 if let json = model.routeJSON {
                     Section("Gỡ lỗi") {
@@ -230,5 +231,26 @@ func symbol(_ k: ManeuverKind) -> String {
     case .uturn: "arrow.uturn.down"
     case .roundabout: "arrow.triangle.turn.up.right.circle"
     case .arrive: "flag.checkered"
+    }
+}
+
+/// Installs the nav-dyn bundled in this app onto the watch (no FMC Companion needed).
+struct NavInstallRow: View {
+    @ObservedObject var watch: WatchLink
+
+    var body: some View {
+        if let p = watch.installing {
+            ProgressView("Đang cài Nav lên đồng hồ…", value: p)
+        } else {
+            Button {
+                Task { await watch.installNav() }
+            } label: {
+                Label("Cài / cập nhật Nav lên đồng hồ\(WatchLink.bundledNav.map { " (bản \($0.version))" } ?? "")",
+                      systemImage: "arrow.down.app")
+            }
+        }
+        if let r = watch.installResult {
+            Text(r).font(.footnote)
+        }
     }
 }
