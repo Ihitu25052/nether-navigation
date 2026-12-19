@@ -171,9 +171,15 @@ struct SettingsView: View {
                             Text("Vừa (500 m)").tag(500)
                             Text("Xa (800 m)").tag(800)
                         }
-                        Toggle("Bản đồ chi tiết (OpenStreetMap)", isOn: $model.osmRoads)
+                        Toggle("Bản đồ chi tiết", isOn: $model.osmRoads)
                         if model.osmRoads {
-                            Text("Tải các đường quanh vị trí từ OpenStreetMap (miễn phí, cần mạng, khoảng 1 km một lần) rồi khớp với bản đồ Google để đồng hồ có cả ngõ nhỏ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                            Picker("Nguồn vẽ bản đồ", selection: $model.mapSource) {
+                                Text("Apple Maps").tag("apple")
+                                Text("OpenStreetMap").tag("osm")
+                            }
+                            Text(model.mapSource == "apple"
+                                 ? "iPhone tự vẽ bản đồ Apple quanh vị trí (khoảng 3,6 km), tách các đường rồi khớp với bản đồ Google. Google vẫn chỉ đường."
+                                 : "Tải các đường quanh vị trí từ OpenStreetMap (miễn phí, cần mạng) rồi khớp với bản đồ Google. Dữ liệu bản đồ © OpenStreetMap contributors.")
                                 .font(.footnote).foregroundStyle(.secondary)
                             LabeledContent("Đường đã tải", value: "\(model.osmWays)")
                             if let f = model.osmFit { LabeledContent("Khớp với Google", value: f) }

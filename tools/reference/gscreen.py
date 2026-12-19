@@ -349,8 +349,8 @@ def thin(m):
             return img[1:-1, 1:-1].astype(bool)
 
 
-def road_lines(a, puck, top: int, bottom: int, max_lines: int = ROAD_LINES, cell: int = ROAD_CELL,
-               puck_gap: float = PUCK_GAP) -> list[list[tuple[int, int]]]:
+def road_lines(a, puck, top: int, bottom: int, max_lines: int = ROAD_LINES, cell: float = ROAD_CELL,
+               puck_gap: float = PUCK_GAP, mask=None) -> list[list[tuple[int, int]]]:
     """The roads around the route, as pixel polylines, for the watch to draw faintly under it.
 
     The map is cut into cells; a cell with a little road colour (a line, not a filled label) gets a node at the
@@ -359,7 +359,7 @@ def road_lines(a, puck, top: int, bottom: int, max_lines: int = ROAD_LINES, cell
     H, W = a.shape[:2]
     C = 2 * max(4, round(cell * W / REF_W / 2))  # even, so the cells sit on the half-size grid
     top += top & 1
-    m = road_mask(a, is_day(a, top, bottom)) & ~route_mask(a)
+    m = (road_mask(a, is_day(a, top, bottom)) & ~route_mask(a)) if mask is None else mask(a).copy()
     m[:top] = False
     m[bottom:] = False
     sk = np.zeros_like(m)

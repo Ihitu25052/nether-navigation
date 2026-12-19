@@ -18,6 +18,10 @@ import UIKit
     /// Google-screen source: lay OpenStreetMap roads (downloaded around the phone) under Google's.
     /// Google-screen source: metres across 200 px of the watch's map (smaller = more zoomed in).
     @AppStorage("mapScale") var mapScale = 500
+    /// Where the watch's map background comes from: "apple" (Apple Maps pictures drawn on the phone) or "osm".
+    @AppStorage("mapSource") var mapSource = "apple" {
+        didSet { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil }
+    }
     @AppStorage("osmRoads") var osmRoads = true {
         didSet { if !osmRoads { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil } }
     }
@@ -282,11 +286,28 @@ import UIKit
         }
     }
 
-    /// Roads around the phone from OpenStreetMap (Overpass API, free): once per ~600 m, retried after 30 s.
+    /// Roads around the phone, from Apple Maps pictures or OpenStreetMap (Overpass API, free): once per ~600 m,
+    /// retried after 30 s.
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
         guard !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude) else { return }
         osmFetching = true
+        if mapSource == "apple" {
+            Task {
+                defer { osmFetching = false }
+                do {
+                    let ways = try await AppleSnapshot.roads(around: c)
+                    guard mapSource == "apple" else { return }
+                    screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
+                    osmWays = ways.count
+                    osmFit = "đã vẽ bản đồ Apple"
+                } catch {
+                    osmFailedAt = Date()
+                    osmFit = "không vẽ được bản đồ Apple: \(error.localizedDescription)"
+                }
+            }
+            return
+        }
         Task {
             defer { osmFetching = false }
             let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)

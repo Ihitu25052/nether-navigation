@@ -438,14 +438,16 @@ public enum GScreen {
     static let routeGapM = 150.0
 
     static func roadLines(_ img: RGBAImage, puck p: (x: Double, y: Double), top top0: Int, bottom: Int,
-                          maxLines: Int = roadMaxLines) -> [[(x: Int, y: Int)]] {
+                          maxLines: Int = roadMaxLines, cell: Double = roadCell,
+                          isRoad: (((Int, Int, Int)) -> Bool)? = nil, nearFirst: Bool = true) -> [[(x: Int, y: Int)]] {
         let W = img.width, H = img.height
-        let C = 2 * max(4, pyRound(roadCell * Double(W) / refW / 2))
+        let C = 2 * max(4, pyRound(cell * Double(W) / refW / 2))
         let top = top0 + (top0 & 1)
-        let day = isDay(img, top: top, bottom: bottom)
+        let day = isRoad == nil ? isDay(img, top: top, bottom: bottom) : false
         func on(_ x: Int, _ y: Int) -> Bool {
             guard y >= top, y < bottom, x >= 0, x < W else { return false }
             let c = img.rgb(x, y)
+            if let isRoad { return isRoad(c) }
             return road(c, day: day) && !route(c)
         }
         // the half-size grid (every 2nd pixel), thinned
@@ -471,7 +473,7 @@ public enum GScreen {
                 if n < 2 { continue }
                 let cx = x0 + 2 * pyRound(Double(sx) / Double(n)), cy = y0 + 2 * pyRound(Double(sy) / Double(n))
                 let ddx = Double(cx) - p.x, ddy = Double(cy) - p.y
-                if ddx * ddx + ddy * ddy < (puckGap * Double(C)) * (puckGap * Double(C)) { continue }
+                if nearFirst && ddx * ddx + ddy * ddy < (puckGap * Double(C)) * (puckGap * Double(C)) { continue }
                 node[Cell(i: i, j: j)] = (cx, cy)
                 order.append(Cell(i: i, j: j))
             }
@@ -574,6 +576,7 @@ public enum GScreen {
             if ln.count <= 3, hypot(Double(z.x - ln[0].x), Double(z.y - ln[0].y)) < Double(C) { continue }
             lines.append(ln)
         }
+        if !nearFirst { return Array(lines.prefix(maxLines)) } // no marker (Apple pictures): picture order
         func d2(_ ln: [(x: Int, y: Int)]) -> Double {
             ln.map { (Double($0.x) - p.x) * (Double($0.x) - p.x) + (Double($0.y) - p.y) * (Double($0.y) - p.y) }.min()!
         }
