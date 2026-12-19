@@ -166,6 +166,11 @@ struct SettingsView: View {
                          : "Apple Maps tìm đường ngay trong app, miễn phí.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if model.usesGoogleScreen {
+                        Picker("Bản đồ trên đồng hồ", selection: $model.mapScale) {
+                            Text("Gần (300 m)").tag(300)
+                            Text("Vừa (500 m)").tag(500)
+                            Text("Xa (800 m)").tag(800)
+                        }
                         Toggle("Bản đồ chi tiết (OpenStreetMap)", isOn: $model.osmRoads)
                         if model.osmRoads {
                             Text("Tải các đường quanh vị trí từ OpenStreetMap (miễn phí, cần mạng, khoảng 1 km một lần) rồi khớp với bản đồ Google để đồng hồ có cả ngõ nhỏ. Dữ liệu bản đồ © OpenStreetMap contributors.")

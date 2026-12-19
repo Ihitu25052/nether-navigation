@@ -16,6 +16,8 @@ import UIKit
     /// "apple": Apple Maps route in this app; "google": read Google Maps' screen (broadcast extension).
     @AppStorage("source") var source = "apple" { didSet { sourceChanged() } }
     /// Google-screen source: lay OpenStreetMap roads (downloaded around the phone) under Google's.
+    /// Google-screen source: metres across 200 px of the watch's map (smaller = more zoomed in).
+    @AppStorage("mapScale") var mapScale = 500
     @AppStorage("osmRoads") var osmRoads = true {
         didSet { if !osmRoads { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil } }
     }
@@ -64,6 +66,11 @@ import UIKit
         lm.distanceFilter = kCLDistanceFilterNone
         lm.requestWhenInUseAuthorization()
         lm.startUpdatingLocation()
+        watch.onAppReturned = { [weak self] in
+            guard let self else { return }
+            sendSettings()
+            screenGuidance.resendBase()
+        }
         screen.onReport = { [weak self] rep in
             Task { @MainActor in self?.feedScreen(rep) }
         }
@@ -106,6 +113,7 @@ import UIKit
         screenGuidance.enc = enc
         screenGuidance.alerter.preM = preM
         screenGuidance.alerter.nowM = nowM
+        screenGuidance.mapScale = UInt16(clamping: mapScale)
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
         if let f = screenGuidance.fit {

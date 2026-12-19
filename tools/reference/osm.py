@@ -20,10 +20,10 @@ EARTH_R = 6371008.8
 HIGHWAYS = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
             "living_street", "service", "pedestrian", "track", "road", "motorway_link", "trunk_link",
             "primary_link", "secondary_link", "tertiary_link")
-FETCH_RADIUS_M = 1200   # one Overpass download covers this much around the rider
+FETCH_RADIUS_M = 1500   # one Overpass download covers this much around the rider
 REFETCH_M = 600         # download again once the rider is this far from the last download's centre
-BASE_RADIUS_M = 650     # roads sent to the watch: this much around the anchor
-REANCHOR_M = 250        # new anchor (and a new base on the watch) once the rider is this far from it
+BASE_RADIUS_M = 850     # roads sent to the watch: this much around the anchor
+REANCHOR_M = 300        # new anchor (and a new base on the watch) once the rider is this far from it
 BASE_POINTS = 1400      # watch buffer 1500, separators included
 SIMPLIFY_M = 2.0
 SAMPLE_M = 6.0          # Google lines are cut into points this far apart for the fit

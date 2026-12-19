@@ -67,7 +67,9 @@ public enum GScreen {
 
     static func route(_ c: (Int, Int, Int)) -> Bool {
         let violet = c.2 > 200 && c.0 < 130 && c.1 < 70 && c.2 - c.0 > 120
-        let cyan = c.0 < 90 && c.1 > 190 && c.2 > 210
+        // (40,200,230) VN night; (106,228,251) RU night, but not the (101,216,255) street-name bubble
+        let cyan = (c.0 < 90 && c.1 > 190 && c.2 > 210)
+            || (c.0 >= 95 && c.0 <= 120 && c.1 >= 224 && c.1 <= 236 && c.2 >= 242)
         return violet || cyan
     }
 
@@ -322,13 +324,16 @@ public enum GScreen {
     public static func mapMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
                                  align: Bool = true) -> [(Int, Int)] {
         guard !s.route.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: align) else { return [] }
-        return s.route.map { f($0.x, $0.y) }
+        var pts = s.route.map { f($0.x, $0.y) }
+        // Google's marker halo hides the first metres of the route: start the line at the rider
+        if pts[0] != (0, 0) && hypot(Double(pts[0].0), Double(pts[0].1)) <= routeGapM { pts.insert((0, 0), at: 0) }
+        return pts
     }
 
     /// Other roads in the route's frame: cut to reachM around the rider, nearest first, maxPoints in all.
     public static func roadMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
-                                  reachM: Int = roadReachM, aheadM: Int = roadAheadM,
-                                  maxPoints: Int = roadPoints) -> [[(Int, Int)]] {
+                                  scaleM: Int = 300, maxPoints: Int = roadPoints) -> [[(Int, Int)]] {
+        let reachM = roadReachM * scaleM / 300, aheadM = roadAheadM * scaleM / 300
         guard !s.roads.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: true) else { return [] }
         var out: [[(Int, Int)]] = []
         for ln in s.roads {
@@ -369,7 +374,9 @@ public enum GScreen {
     static func road(_ c: (Int, Int, Int), day: Bool) -> Bool {
         let (r, g, b) = c
         if day { return r >= 120 && r <= 190 && b - r >= 12 && b - r <= 50 && g >= r && g <= b + 4 }
-        return r >= 50 && r <= 125 && g >= 75 && g <= 140 && b >= 100 && b <= 170 && b - r >= 25 && b - r <= 70
+        let grey = r >= 50 && r <= 125 && g >= 75 && g <= 140 && b >= 100 && b <= 170 && b - r >= 25 && b - r <= 70
+        let alt = r >= 60 && r <= 110 && g >= 115 && g <= 160 && b >= 160 && b <= 210 && b - r >= 80 && b - r <= 125
+        return grey || alt // alt: an alternative route, (84,136,185) at night; it is a road too
     }
 
     /// Douglas-Peucker: keeps the points that bend the line by more than tol pixels.
@@ -427,6 +434,8 @@ public enum GScreen {
     static let roadCell = 30.0, roadMaxLines = 80, puckGap = 1.2
     /// The watch's map: 300 m = 200 px, a 205 px circle whose centre is 67 px (100 m) in front of the rider.
     public static let roadReachM = 320, roadAheadM = 100, roadPoints = 200
+    /// A route that starts this close to the rider is joined to it.
+    static let routeGapM = 150.0
 
     static func roadLines(_ img: RGBAImage, puck p: (x: Double, y: Double), top top0: Int, bottom: Int,
                           maxLines: Int = roadMaxLines) -> [[(x: Int, y: Int)]] {

@@ -8,10 +8,10 @@ public enum Osm {
     static let highways = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                            "living_street", "service", "pedestrian", "track", "road", "motorway_link", "trunk_link",
                            "primary_link", "secondary_link", "tertiary_link"]
-    public static let fetchRadiusM = 1200.0
+    public static let fetchRadiusM = 1500.0
     public static let refetchM = 600.0
-    public static let baseRadiusM = 650.0
-    static let reanchorM = 250.0
+    public static let baseRadiusM = 850.0
+    static let reanchorM = 300.0
     public static let basePoints = 1400
     static let simplifyM = 2.0
     static let sampleM = 6.0

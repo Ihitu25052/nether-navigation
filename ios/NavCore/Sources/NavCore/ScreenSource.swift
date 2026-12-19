@@ -49,7 +49,8 @@ public struct ScreenGuidance: Sendable {
     public static let statusEvery = 5
     /// Roads change slowly: every 2nd map (1 s at 2 fps) keeps the link free.
     public static let roadsEvery = 2
-    public static let mapScale: UInt16 = 300
+    /// Metres across 200 px of the watch's map: 500 is about what Google shows on the phone.
+    public var mapScale: UInt16 = 500
 
     public var enc: Encoder
     public var alerter: Alerter
@@ -71,6 +72,9 @@ public struct ScreenGuidance: Sendable {
     public private(set) var fit: Osm.Fit?
     /// Frames (30 s at 2 fps): the base again, in case the watch lost a part or restarted.
     public static let baseEvery = 60
+
+    /// Sends the OSM base with the next map (the watch app restarted).
+    public mutating func resendBase() { baseAt = Int.min / 2 }
 
     /// The phone's GPS fix; course nil when standing (the last one is kept).
     public mutating func setRider(lat: Double, lon: Double, course: Double?) {
@@ -149,15 +153,15 @@ public struct ScreenGuidance: Sendable {
             if pts.count >= 2 {
                 let (osmMsgs, shown) = try osmMessages(reading, width: rep.width)
                 out += osmMsgs // VIEW before the map: the map's last part redraws with it
-                out += try enc.mapSegments(pts, scale: Self.mapScale)
+                out += try enc.mapSegments(pts, scale: mapScale)
                 maps += 1
                 if maps % Self.roadsEvery == 1 {
                     var src = reading
                     if shown, let grid = layer.grid, let sim = layer.last { // only Google's roads that OSM lacks
                         src.roads = Osm.extras(reading, width: rep.width, metresPerPx: metresPerPx, grid: grid, sim: sim)
                     }
-                    let roads = GScreen.roadMetres(src, width: rep.width, metresPerPx: metresPerPx)
-                    out += try enc.roads(roads, scale: Self.mapScale)
+                    let roads = GScreen.roadMetres(src, width: rep.width, metresPerPx: metresPerPx, scaleM: Int(mapScale))
+                    out += try enc.roads(roads, scale: mapScale)
                 }
             }
         }

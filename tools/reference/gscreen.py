@@ -63,7 +63,8 @@ def route_mask(a):
     """Route line: violet in day mode, cyan in night mode."""
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     violet = (b > 200) & (r < 130) & (g < 70) & (b - r > 120)
-    cyan = (r < 90) & (g > 190) & (b > 210)
+    # (40,200,230) VN night; (106,228,251) RU night, but not the (101,216,255) street-name bubble
+    cyan = ((r < 90) & (g > 190) & (b > 210)) | ((r >= 95) & (r <= 120) & (g >= 224) & (g <= 236) & (b >= 242))
     return violet | cyan
 
 
@@ -284,6 +285,7 @@ PUCK_GAP = 1.2     # no nodes this many cells around the rider's marker
 ROAD_REACH_M = 320
 ROAD_AHEAD_M = 100
 ROAD_POINTS = 200  # with separators this fits the watch's 240-point buffer
+ROUTE_GAP_M = 150  # a route that starts this close to the rider is joined to it
 
 
 def is_day(a, top: int, bottom: int) -> bool:
@@ -298,7 +300,9 @@ def road_mask(a, day: bool):
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     if day:
         return (r >= 120) & (r <= 190) & (b - r >= 12) & (b - r <= 50) & (g >= r) & (g <= b + 4)
-    return (r >= 50) & (r <= 125) & (g >= 75) & (g <= 140) & (b >= 100) & (b <= 170) & (b - r >= 25) & (b - r <= 70)
+    grey = (r >= 50) & (r <= 125) & (g >= 75) & (g <= 140) & (b >= 100) & (b <= 170) & (b - r >= 25) & (b - r <= 70)
+    alt = (r >= 60) & (r <= 110) & (g >= 115) & (g <= 160) & (b >= 160) & (b <= 210) & (b - r >= 80) & (b - r <= 125)
+    return grey | alt  # alt: an alternative route, (84,136,185) at night; it is a road too
 
 
 def _dp(pts: list[tuple[int, int]], tol: float) -> list[tuple[int, int]]:
@@ -544,15 +548,21 @@ def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, ali
     if not s.puck or not s.route_px:
         return []
     f = _frame(s, width_px, m_per_px, align)
-    return [f(x, y) for x, y in s.route_px]
+    pts = [f(x, y) for x, y in s.route_px]
+    # Google's marker halo hides the first metres of the route: start the line at the rider
+    if pts[0] != (0, 0) and math.hypot(*pts[0]) <= ROUTE_GAP_M:
+        pts.insert(0, (0, 0))
+    return pts
 
 
-def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, reach_m: int = ROAD_REACH_M,
-                ahead_m: int = ROAD_AHEAD_M, max_points: int = ROAD_POINTS) -> list[list[tuple[int, int]]]:
-    """Other roads in the route's frame: polylines cut to the watch's round map (reach_m around a point ahead_m in
-    front of the rider), nearest first, max_points in all (separators not counted)."""
+def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, scale_m: int = 300,
+                max_points: int = ROAD_POINTS) -> list[list[tuple[int, int]]]:
+    """Other roads in the route's frame: polylines cut to the watch's round map (scale_m metres = 200 px; a 205 px
+    circle 67 px ahead of the rider), nearest first, max_points in all (separators not counted)."""
     if not s.puck or not s.roads_px:
         return []
+    reach_m = ROAD_REACH_M * scale_m // 300
+    ahead_m = ROAD_AHEAD_M * scale_m // 300
     f = _frame(s, width_px, m_per_px, True)
     out, budget = [], max_points
     for ln in s.roads_px:

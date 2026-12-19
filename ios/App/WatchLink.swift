@@ -13,6 +13,10 @@ import WatchWire
     /// 0…1 while the bundled nav-dyn package goes onto the watch.
     @Published private(set) var installing: Double?
     @Published private(set) var installResult: String?
+    /// False while Nav is closed on the watch (messages are dropped); the next send tries again.
+    @Published private(set) var appOpen = true
+    /// Nav came back on the watch: send it everything it needs again (settings, the OSM base).
+    var onAppReturned: (() -> Void)?
 
     private var ble: BLELink?
     private var session: KSession?
@@ -65,8 +69,13 @@ import WatchWire
                 do {
                     try await s.send(m)
                     sent += 1
+                    if !appOpen {
+                        appOpen = true
+                        onAppReturned?()
+                    }
                 } catch WireError.noApp {
-                    state = .failed("Chưa mở app Nav trên đồng hồ.")
+                    // Nav closed on the watch: keep the link, drop this backlog, try again with the next message
+                    appOpen = false
                     queue.removeAll()
                 } catch {
                     state = .failed(error.localizedDescription)

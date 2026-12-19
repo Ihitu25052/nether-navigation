@@ -31,10 +31,11 @@ class Report:
 class ScreenGuidance:
     STATUS_EVERY = 5
     ROADS_EVERY = 2  # roads change slowly: every 2nd map (1 s at 2 fps) keeps the link free
-    MAP_SCALE = 300
+    MAP_SCALE = 500  # metres across 200 px of the watch: about what Google shows on the phone
 
-    def __init__(self, encoder: Encoder | None = None, pre_m: int = 200, now_m: int = 30):
+    def __init__(self, encoder: Encoder | None = None, pre_m: int = 200, now_m: int = 30, map_scale: int | None = None):
         self.enc = encoder or Encoder()
+        self.map_scale = map_scale or self.MAP_SCALE
         self.alerter = Alerter(pre_m, now_m)
         self.kind = "straight"
         self.dist: int | None = None
@@ -127,14 +128,14 @@ class ScreenGuidance:
             if len(pts) >= 2:
                 osm_msgs, shown = self._osm(scr, rep.width)
                 out += osm_msgs  # VIEW before the map: the map's last part redraws with it
-                out += self.enc.map_segments(pts, self.MAP_SCALE)
+                out += self.enc.map_segments(pts, self.map_scale)
                 self.maps += 1
                 if self.maps % self.ROADS_EVERY == 1:
                     if shown:  # only Google's roads that OSM lacks
                         scr = g.Screen(puck=scr.puck, route_px=scr.route_px,
                                        roads_px=osm.extras(scr, rep.width, self.m_per_px, self.layer.grid,
                                                            self.layer.last))
-                    out += self.enc.roads(g.road_metres(scr, rep.width, self.m_per_px), self.MAP_SCALE)
+                    out += self.enc.roads(g.road_metres(scr, rep.width, self.m_per_px, self.map_scale), self.map_scale)
         if self.state != prev or self.n % self.STATUS_EVERY == 1:
             out.append(self.enc.status(self.state, min(0xFFFF, self.footer.eta_min or 0),
                                        min(0xFFFFFFFF, r or 0), SOURCE_GOOGLE_SCREEN))
