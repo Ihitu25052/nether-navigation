@@ -30,6 +30,9 @@ mod device {
     const RADAR_ROAD: u16 = 0x3186; // roads under the radar rays, dim (48,48,48)
     const RINGS_M: [u32; 6] = [25, 50, 100, 200, 500, 1000];
     const LABEL_PX: i64 = 72;
+    // Views a tap cycles through: 2 = turn, map. Rings (2) and radar (3) are kept in the code but hidden:
+    // Master wanted the ray idea as drawing logic, not on the screen (2026-12-20).
+    const VIEWS: u8 = 2;
     const RAYS: u32 = 24; // radar: one ray every 15 degrees
     const RADAR_SKIP_M: u32 = 20; // the road under the rider is not "the nearest road"
 
@@ -615,7 +618,7 @@ mod device {
                 Some(BUTTON) => { nav.motor_off(api); api.keep_screen_on(false); return 0; }
                 // a tap while it buzzes only stops the buzz; otherwise it changes the view
                 Some(TOUCH_DOWN) | Some(CROWN) if nav.buzz_from.is_some() => nav.motor_off(api),
-                Some(TOUCH_DOWN) | Some(CROWN) => { nav.mode = (nav.mode + 1) % 4; redraw = true; }
+                Some(TOUCH_DOWN) | Some(CROWN) => { nav.mode = (nav.mode + 1) % VIEWS; redraw = true; }
                 Some(PAUSE) => {
                     nav.motor_off(api);
                     loop {
