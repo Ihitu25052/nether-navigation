@@ -57,8 +57,9 @@ class Screenshots(unittest.TestCase):
             on_route = sum(bool(g.route_mask(a)[y, x]) for ln in s.roads_px for x, y in ln)
             self.assertLessEqual(on_route, 1, name)
             roads = g.road_metres(s, im.size[0])
-            self.assertLessEqual(sum(len(ln) for ln in roads), 90, name)
-            self.assertTrue(all(abs(x) <= 330 and abs(y) <= 330 for ln in roads for x, y in ln), name)
+            self.assertLessEqual(sum(len(ln) for ln in roads), g.ROAD_POINTS, name)
+            self.assertTrue(all(x * x + (y - g.ROAD_AHEAD_M) ** 2 <= g.ROAD_REACH_M ** 2
+                                for ln in roads for x, y in ln), name)
 
 
 class Text(unittest.TestCase):

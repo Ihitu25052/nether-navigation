@@ -45,9 +45,9 @@ import WatchWire
     func send(_ msgs: [Data]) {
         guard state == .ready, !msgs.isEmpty else { return }
         queue += msgs
-        // a backlog only happens when the link is slow: keep turns, alerts and status, drop stale map frames
+        // a backlog only happens when the link is slow: keep turns, alerts and status, drop stale map and road frames
         if queue.count > 12 {
-            let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue }
+            let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue }
             queue = queue.filter { !isMap($0) } + msgs.filter(isMap)
         }
         pump()

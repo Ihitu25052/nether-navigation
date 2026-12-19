@@ -21,11 +21,11 @@ mod device {
     const MUTED: u16 = 0x9cf3;
     const RED: u16 = 0xf800; // NO DATA banner
     const CYAN: u16 = 0x07ff; // route line on the mini map
-    const ROAD: u16 = 0x3a2b; // other roads, faint blue-grey under the route
+    const ROAD: u16 = 0x6390; // other roads, blue-grey (100,112,132) under the route
 
     pub const STALE_MS: u32 = 5000;
     const MAX_POINTS: usize = 64;
-    const MAX_ROAD_POINTS: usize = 96;
+    const MAX_ROAD_POINTS: usize = 240;
     const PEN_UP: i16 = i16::MIN; // (PEN_UP, PEN_UP) between two road lines
     const ROADS_MS: u32 = 6000;  // roads older than this are not drawn (the phone sends them every second)
     const MAP_CX: i32 = 233;

@@ -87,7 +87,7 @@ public enum Contract {
     /// The watch's route buffer.
     public static let maxPoints = 64
     /// Watch buffer for other roads (ROADS, v0.1), separators included.
-    public static let maxRoadPoints = 96
+    public static let maxRoadPoints = 240
     /// Between two road lines.
     public static let penUp: (Int16, Int16) = (-32768, -32768)
 

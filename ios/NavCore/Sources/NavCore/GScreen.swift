@@ -327,14 +327,15 @@ public enum GScreen {
 
     /// Other roads in the route's frame: cut to reachM around the rider, nearest first, maxPoints in all.
     public static func roadMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
-                                  reachM: Int = 330, maxPoints: Int = 90) -> [[(Int, Int)]] {
+                                  reachM: Int = roadReachM, aheadM: Int = roadAheadM,
+                                  maxPoints: Int = roadPoints) -> [[(Int, Int)]] {
         guard !s.roads.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: true) else { return [] }
         var out: [[(Int, Int)]] = []
         for ln in s.roads {
             var cur: [(Int, Int)] = []
             for q in ln {
                 let p = f(q.x, q.y)
-                if abs(p.0) <= reachM, abs(p.1) <= reachM { cur.append(p); continue }
+                if p.0 * p.0 + (p.1 - aheadM) * (p.1 - aheadM) <= reachM * reachM { cur.append(p); continue }
                 if cur.count >= 2 { out.append(cur) }
                 cur = []
             }
@@ -390,30 +391,78 @@ public enum GScreen {
 
     /// The roads around the route as pixel polylines (gscreen.road_lines): cells with a little road colour get a
     /// node, neighbouring nodes are joined where the colour runs between them, chains are straightened.
-    static func roadLines(_ img: RGBAImage, puck p: (x: Double, y: Double), top: Int, bottom: Int,
-                          maxLines: Int = 40) -> [[(x: Int, y: Int)]] {
+    /// Zhang-Suen thinning on a w x h grid (row-major, 1 = set): a road of any width becomes its centre line.
+    /// Same as gscreen.thin; rows outside lo..<hi are empty and are skipped.
+    static func thin(_ m: inout [UInt8], w: Int, h: Int, lo: Int, hi: Int) {
+        func at(_ x: Int, _ y: Int) -> Int { x < 0 || y < 0 || x >= w || y >= h ? 0 : Int(m[y * w + x]) }
+        var kill: [Int] = []
+        var changed = true
+        while changed {
+            changed = false
+            for step in 0..<2 {
+                kill.removeAll(keepingCapacity: true)
+                for y in max(0, lo)..<min(h, hi) {
+                    for x in 0..<w where m[y * w + x] == 1 {
+                        let p2 = at(x, y - 1), p3 = at(x + 1, y - 1), p4 = at(x + 1, y), p5 = at(x + 1, y + 1)
+                        let p6 = at(x, y + 1), p7 = at(x - 1, y + 1), p8 = at(x - 1, y), p9 = at(x - 1, y - 1)
+                        let nb = [p2, p3, p4, p5, p6, p7, p8, p9]
+                        let b = nb.reduce(0, +)
+                        if b < 2 || b > 6 { continue }
+                        var a = 0
+                        for k in 0..<8 where nb[k] == 0 && nb[(k + 1) % 8] == 1 { a += 1 }
+                        if a != 1 { continue }
+                        let c = step == 0 ? (p2 * p4 * p6 == 0 && p4 * p6 * p8 == 0)
+                                          : (p2 * p4 * p8 == 0 && p2 * p6 * p8 == 0)
+                        if c { kill.append(y * w + x) }
+                    }
+                }
+                if !kill.isEmpty {
+                    for i in kill { m[i] = 0 }
+                    changed = true
+                }
+            }
+        }
+    }
+
+    static let roadCell = 30.0, roadMaxLines = 80, puckGap = 1.2
+    /// The watch's map: 300 m = 200 px, a 205 px circle whose centre is 67 px (100 m) in front of the rider.
+    public static let roadReachM = 320, roadAheadM = 100, roadPoints = 200
+
+    static func roadLines(_ img: RGBAImage, puck p: (x: Double, y: Double), top top0: Int, bottom: Int,
+                          maxLines: Int = roadMaxLines) -> [[(x: Int, y: Int)]] {
         let W = img.width, H = img.height
-        let C = max(8, pyRound(40 * Double(W) / refW))
+        let C = 2 * max(4, pyRound(roadCell * Double(W) / refW / 2))
+        let top = top0 + (top0 & 1)
         let day = isDay(img, top: top, bottom: bottom)
         func on(_ x: Int, _ y: Int) -> Bool {
             guard y >= top, y < bottom, x >= 0, x < W else { return false }
             let c = img.rgb(x, y)
             return road(c, day: day) && !route(c)
         }
+        // the half-size grid (every 2nd pixel), thinned
+        let w2 = (W + 1) / 2, h2 = (H + 1) / 2
+        var sk = [UInt8](repeating: 0, count: w2 * h2)
+        for y in stride(from: top, to: min(bottom, H), by: 2) {
+            for x in stride(from: 0, to: W, by: 2) where on(x, y) { sk[(y / 2) * w2 + x / 2] = 1 }
+        }
+        thin(&sk, w: w2, h: h2, lo: top / 2, hi: (bottom + 1) / 2)
         let cols = W / C, rows = max(0, (bottom - top) / C)
-        let side = (C + 1) / 2
+        let side = C / 2
         var node: [Cell: (x: Int, y: Int)] = [:]
         var order: [Cell] = []
         for j in 0..<rows {
             for i in 0..<cols {
                 let y0 = top + j * C, x0 = i * C
                 var n = 0, sx = 0, sy = 0
-                for jj in 0..<side { for ii in 0..<side where on(x0 + 2 * ii, y0 + 2 * jj) { n += 1; sx += ii; sy += jj } }
-                let size = Double(side * side)
-                if Double(n) < 0.03 * size || Double(n) > 0.6 * size { continue }
+                for jj in 0..<side where (y0 / 2 + jj) < h2 {
+                    for ii in 0..<side where (x0 / 2 + ii) < w2 && sk[(y0 / 2 + jj) * w2 + x0 / 2 + ii] == 1 {
+                        n += 1; sx += ii; sy += jj
+                    }
+                }
+                if n < 2 { continue }
                 let cx = x0 + 2 * pyRound(Double(sx) / Double(n)), cy = y0 + 2 * pyRound(Double(sy) / Double(n))
                 let ddx = Double(cx) - p.x, ddy = Double(cy) - p.y
-                if ddx * ddx + ddy * ddy < (1.5 * Double(C)) * (1.5 * Double(C)) { continue }
+                if ddx * ddx + ddy * ddy < (puckGap * Double(C)) * (puckGap * Double(C)) { continue }
                 node[Cell(i: i, j: j)] = (cx, cy)
                 order.append(Cell(i: i, j: j))
             }

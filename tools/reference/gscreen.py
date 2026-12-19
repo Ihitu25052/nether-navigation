@@ -277,6 +277,15 @@ def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tupl
     return out[:max_pts]
 
 
+ROAD_CELL = 30     # cell size in pixels on a 1170 px wide screen
+ROAD_LINES = 80    # most lines kept, nearest the rider first
+PUCK_GAP = 1.2     # no nodes this many cells around the rider's marker
+# the watch's map: 300 m = 200 px, a 205 px circle whose centre is 67 px (100 m) in front of the rider
+ROAD_REACH_M = 320
+ROAD_AHEAD_M = 100
+ROAD_POINTS = 200  # with separators this fits the watch's 240-point buffer
+
+
 def is_day(a, top: int, bottom: int) -> bool:
     """Day theme: a light map (most of it near-white); night: dark navy."""
     reg = a[top:bottom:8, ::8]
@@ -310,29 +319,58 @@ def _dp(pts: list[tuple[int, int]], tol: float) -> list[tuple[int, int]]:
     return _dp(pts[:bi + 1], tol)[:-1] + _dp(pts[bi:], tol)
 
 
-def road_lines(a, puck, top: int, bottom: int, max_lines: int = 40) -> list[list[tuple[int, int]]]:
+def thin(m):
+    """Zhang-Suen thinning: a road of any width becomes its one-pixel centre line."""
+    img = np.pad(m.astype(np.uint8), 1)
+    while True:
+        changed = False
+        for step in (0, 1):
+            p = img
+            P2, P3, P4 = p[:-2, 1:-1], p[:-2, 2:], p[1:-1, 2:]
+            P5, P6, P7 = p[2:, 2:], p[2:, 1:-1], p[2:, :-2]
+            P8, P9 = p[1:-1, :-2], p[:-2, :-2]
+            nb = [P2, P3, P4, P5, P6, P7, P8, P9]
+            B = sum(x.astype(np.int16) for x in nb)
+            A = sum(((nb[k] == 0) & (nb[(k + 1) % 8] == 1)).astype(np.int16) for k in range(8))
+            if step == 0:
+                c = (P2 * P4 * P6 == 0) & (P4 * P6 * P8 == 0)
+            else:
+                c = (P2 * P4 * P8 == 0) & (P2 * P6 * P8 == 0)
+            kill = (p[1:-1, 1:-1] == 1) & (B >= 2) & (B <= 6) & (A == 1) & c
+            if kill.any():
+                img = img.copy()
+                img[1:-1, 1:-1][kill] = 0
+                changed = True
+        if not changed:
+            return img[1:-1, 1:-1].astype(bool)
+
+
+def road_lines(a, puck, top: int, bottom: int, max_lines: int = ROAD_LINES, cell: int = ROAD_CELL,
+               puck_gap: float = PUCK_GAP) -> list[list[tuple[int, int]]]:
     """The roads around the route, as pixel polylines, for the watch to draw faintly under it.
 
     The map is cut into cells; a cell with a little road colour (a line, not a filled label) gets a node at the
     middle of that colour; neighbouring nodes are joined when the road colour runs between them; chains of joins
     are straightened. The route itself and the marker are left out."""
     H, W = a.shape[:2]
-    C = max(8, round(40 * W / REF_W))
+    C = 2 * max(4, round(cell * W / REF_W / 2))  # even, so the cells sit on the half-size grid
+    top += top & 1
     m = road_mask(a, is_day(a, top, bottom)) & ~route_mask(a)
     m[:top] = False
     m[bottom:] = False
+    sk = np.zeros_like(m)
+    sk[::2, ::2] = thin(m[::2, ::2])  # day roads are wider than a cell: nodes come from their centre line
     cols, rows = W // C, max(0, (bottom - top) // C)
     node: dict[tuple[int, int], tuple[int, int]] = {}
     for j in range(rows):
         for i in range(cols):
             y0, x0 = top + j * C, i * C
-            sub = m[y0:y0 + C:2, x0:x0 + C:2]
-            n = int(sub.sum())
-            if n < 0.03 * sub.size or n > 0.6 * sub.size:
+            sub = sk[y0:y0 + C:2, x0:x0 + C:2]
+            if int(sub.sum()) < 2:
                 continue
             ys, xs = np.nonzero(sub)
             cx, cy = x0 + 2 * int(round(xs.mean())), y0 + 2 * int(round(ys.mean()))
-            if puck and (cx - puck[0]) ** 2 + (cy - puck[1]) ** 2 < (1.5 * C) ** 2:
+            if puck and (cx - puck[0]) ** 2 + (cy - puck[1]) ** 2 < (puck_gap * C) ** 2:
                 continue
             node[(i, j)] = (cx, cy)
 
@@ -509,9 +547,10 @@ def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, ali
     return [f(x, y) for x, y in s.route_px]
 
 
-def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, reach_m: int = 330,
-                max_points: int = 90) -> list[list[tuple[int, int]]]:
-    """Other roads in the route's frame: polylines cut to reach_m around the rider, nearest first, max_points in all."""
+def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, reach_m: int = ROAD_REACH_M,
+                ahead_m: int = ROAD_AHEAD_M, max_points: int = ROAD_POINTS) -> list[list[tuple[int, int]]]:
+    """Other roads in the route's frame: polylines cut to the watch's round map (reach_m around a point ahead_m in
+    front of the rider), nearest first, max_points in all (separators not counted)."""
     if not s.puck or not s.roads_px:
         return []
     f = _frame(s, width_px, m_per_px, True)
@@ -520,7 +559,7 @@ def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, re
         cur: list[tuple[int, int]] = []
         for x, y in ln:
             p = f(x, y)
-            if abs(p[0]) <= reach_m and abs(p[1]) <= reach_m:
+            if p[0] ** 2 + (p[1] - ahead_m) ** 2 <= reach_m ** 2:
                 cur.append(p)
                 continue
             if len(cur) >= 2:

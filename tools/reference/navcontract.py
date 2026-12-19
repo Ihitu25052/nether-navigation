@@ -12,7 +12,7 @@ MSG_MAX = 128
 MANEUVER, MAP_SEG, ALERT, STATUS, SETTINGS, QUERY, ACK = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x81
 ROADS = 0x07          # v0.1: other roads for the mini map, MAP_SEG layout, PEN_UP between lines
 PEN_UP = (-32768, -32768)
-MAX_ROAD_POINTS = 96  # watch buffer, separators included
+MAX_ROAD_POINTS = 240 # watch buffer, separators included
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
          "sharp_right": 6, "uturn": 7, "roundabout": 8, "arrive": 9}
 ALERTS = {"pre_turn": 1, "turn_now": 2, "reroute": 3, "arrive": 4, "gps_lost": 5}
