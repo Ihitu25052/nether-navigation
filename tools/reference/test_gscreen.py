@@ -23,7 +23,7 @@ class Screenshots(unittest.TestCase):
         for name, want in EXPECT.items():
             s = g.read(Image.open(SAMPLES / name))
             self.assertIsNotNone(s.banner, name)
-            self.assertGreater(s.banner.w, 1000, name)
+            self.assertGreater(s.banner.w, 0.75 * Image.open(SAMPLES / name).size[0], name)
             self.assertIsNotNone(s.chip, name)
             self.assertEqual(s.arrow, want["arrow"], name)
             self.assertEqual(s.then_arrow, want["then"], name)
