@@ -43,6 +43,9 @@ import UIKit
     @Published private(set) var osmWays = 0
     @Published private(set) var osmFit: String?
     private var osmFetching = false
+    /// Apple Maps pictures around the phone, to send to the developer (Settings > Gỡ lỗi).
+    @Published private(set) var appleSnapshots: [URL] = []
+    @Published private(set) var snapshotNote: String?
     private var osmFailedAt = Date.distantPast
 
     let watch = WatchLink()
@@ -344,6 +347,19 @@ import UIKit
         // only when the watch is not connected: the wrist does the job otherwise
         guard watch.state != .ready, vibrate else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+
+    func exportAppleSnapshots() {
+        guard let c = location?.coordinate else { snapshotNote = "Chưa có vị trí GPS."; return }
+        snapshotNote = "Đang vẽ…"
+        Task {
+            do {
+                appleSnapshots = try await AppleSnapshot.export(center: c)
+                snapshotNote = "Xong \(appleSnapshots.count) ảnh. Bấm Chia sẻ để gửi."
+            } catch {
+                snapshotNote = "Không vẽ được: \(error.localizedDescription)"
+            }
+        }
     }
 
     var routeJSON: Data? { mkRoute.map { MapKitProvider.json($0, mode: mode) } }

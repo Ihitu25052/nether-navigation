@@ -217,6 +217,13 @@ struct SettingsView: View {
                 } footer: {
                     Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Chỉ bấm Kết nối khi đã sẵn sàng; app iPhone vẫn dẫn đường được khi không có đồng hồ. Trước khi cài Nav, thoát Nav trên đồng hồ về mặt đồng hồ.")
                 }
+                Section("Bản đồ Apple (thử nghiệm)") {
+                    Button("Tạo ảnh bản đồ Apple ở vị trí này") { model.exportAppleSnapshots() }
+                    if let n = model.snapshotNote { Text(n).font(.footnote) }
+                    if !model.appleSnapshots.isEmpty {
+                        ShareLink(items: model.appleSnapshots) { Label("Chia sẻ ảnh", systemImage: "square.and.arrow.up") }
+                    }
+                }
                 if let json = model.routeJSON {
                     Section("Gỡ lỗi") {
                         ShareLink(item: String(decoding: json, as: UTF8.self)) { Label("Xuất tuyến đường (JSON)", systemImage: "square.and.arrow.up") }
