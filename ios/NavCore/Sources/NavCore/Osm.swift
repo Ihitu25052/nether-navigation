@@ -10,9 +10,9 @@ public enum Osm {
                            "primary_link", "secondary_link", "tertiary_link"]
     public static let fetchRadiusM = 1200.0
     public static let refetchM = 600.0
-    static let baseRadiusM = 650.0
+    public static let baseRadiusM = 650.0
     static let reanchorM = 250.0
-    static let basePoints = 1400
+    public static let basePoints = 1400
     static let simplifyM = 2.0
     static let sampleM = 6.0
     static let fitGates: [Double] = [30, 22, 16, 12, 9, 7, 6, 5, 5, 5, 5, 5]
