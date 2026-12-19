@@ -179,7 +179,8 @@ struct SettingsView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                             LabeledContent("Đường đã có", value: "\(model.osmWays)")
                             if let f = model.osmFit { LabeledContent("Khớp với Google", value: f) }
-                            LabeledContent("Đồng hồ đang hiện", value: model.blendOn ? "bản đồ Apple/OSM" : "ảnh Google")
+                            LabeledContent("Đồng hồ đang hiện", value: !model.blendOn ? "ảnh Google (chưa có bản đồ Apple/OSM)"
+                                            : model.blendFitted ? "Apple/OSM, khớp theo Google" : "Apple/OSM, đặt theo GPS")
                         } else {
                         Picker("Bản đồ trên đồng hồ", selection: $model.mapScale) {
                             Text("Gần (300 m)").tag(300)

@@ -61,6 +61,7 @@ import UIKit
     @Published private(set) var lastFrame: URL?
     /// The watch shows the Apple/OSM picture (true) or Google's (false) in the blend style.
     @Published private(set) var blendOn = false
+    @Published private(set) var blendFitted = false
     private var osmFailedAt = Date.distantPast
 
     let watch = WatchLink()
@@ -148,6 +149,7 @@ import UIKit
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
         if blendOn != screenGuidance.blended { blendOn = screenGuidance.blended }
+        if blendFitted != screenGuidance.blendFitted { blendFitted = screenGuidance.blendFitted }
         if let f = screenGuidance.fit {
             osmFit = f.ok ? "khớp \(Int(f.share * 100))% · lệch \(String(format: "%.1f", f.rms)) m" : "chưa khớp"
         }
@@ -315,7 +317,8 @@ import UIKit
     /// retried after 30 s.
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
         guard mapStyle != "screen", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
-              screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude) else { return }
+              screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)
+                || (mapStyle == "blend" && screenGuidance.world == nil) else { return }
         osmFetching = true
         let blend = mapStyle == "blend"
         let source = mapSource

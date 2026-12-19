@@ -66,6 +66,8 @@ public struct ScreenGuidance: Sendable {
     public var world: Blend.WorldMap?
     /// The last picture was the blended one.
     public private(set) var blended = false
+    /// ...placed by the fit to Google (true) or by GPS and course only (false).
+    public private(set) var blendFitted = false
 
     public var enc: Encoder
     public var alerter: Alerter
@@ -132,7 +134,13 @@ public struct ScreenGuidance: Sendable {
     mutating func blendPicture(_ r: ScreenReading, width: Int, google: [UInt8]) -> [UInt8]? {
         guard useBlend, let world, let rider, !layer.ways.isEmpty, r.puck != nil else { return nil }
         _ = layer.reanchor(lat: rider.lat, lon: rider.lon)
-        guard let sim = fitNow(r, width: width), let anchor = layer.anchor else { return nil }
+        guard let anchor = layer.anchor else { return nil }
+        // the fit to Google's roads when it holds; else GPS and course alone (Google is heading-up): rougher, but the
+        // route, turn and metres still come from Google, so only the background can be off
+        let fitted = fitNow(r, width: width)
+        blendFitted = fitted != nil
+        let sim = fitted ?? Osm.guess(rider: Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon),
+                                      courseDeg: rider.course, s: 1)
         return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx)
     }
 
