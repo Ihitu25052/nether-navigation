@@ -286,25 +286,33 @@ import UIKit
         osmFetching = true
         Task {
             defer { osmFetching = false }
-            do {
-                var req = URLRequest(url: URL(string: "https://overpass-api.de/api/interpreter")!)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 30
-                req.setValue("NetherNav/0.4 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
-                let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
-                var form = URLComponents()
-                form.queryItems = [URLQueryItem(name: "data", value: q)]
-                req.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
-                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let ways = try Osm.parseOverpass(data)
-                screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
-                osmWays = ways.count
-            } catch {
-                osmFailedAt = Date()
-                osmFit = "không tải được bản đồ OSM"
+            let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
+            // a strict encoding for the form body: only letters, digits and -._~ stay as they are
+            let body = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
+            var problems: [String] = []
+            // public Overpass servers (free); the next one when one is busy or unreachable
+            for host in ["overpass-api.de", "overpass.private.coffee", "maps.mail.ru/osm/tools/overpass"] {
+                do {
+                    var req = URLRequest(url: URL(string: "https://\(host)/api/interpreter")!)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 60
+                    req.setValue("NetherNav/0.4 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
+                    req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                    req.httpBody = Data(("data=" + body).utf8)
+                    let (data, resp) = try await URLSession.shared.data(for: req)
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard code == 200 else { problems.append("\(host.prefix(14)): HTTP \(code)"); continue }
+                    let ways = try Osm.parseOverpass(data)
+                    screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
+                    osmWays = ways.count
+                    osmFit = "đã tải \(data.count / 1024) KB từ \(host.prefix(14))"
+                    return
+                } catch {
+                    problems.append("\(host.prefix(14)): \(error.localizedDescription)")
+                }
             }
+            osmFailedAt = Date()
+            osmFit = "không tải được: " + problems.joined(separator: "; ")
         }
     }
 
