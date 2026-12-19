@@ -1,0 +1,75 @@
+name: iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reference:
+    name: Python reference + golden vectors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Reference tests
+        working-directory: tools/reference
+        run: python -m unittest -v test_guidance
+      - name: golden.json is up to date
+        run: |
+          python tools/reference/make_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/golden.json
+
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: NavCore tests (Swift port vs Python golden)
+        run: swift test --package-path ios/NavCore
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build app (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/NetherNav.xcodeproj -scheme NetherNav -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -n 80
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          app=build/Build/Products/Release-iphoneos/NetherNav.app
+          test -d "$app"
+          rm -rf Payload && mkdir Payload && cp -R "$app" Payload/
+          ver=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")
+          name="NetherNav-${ver}-${GITHUB_RUN_NUMBER}-unsigned.ipa"
+          zip -qry "$name" Payload
+          shasum -a 256 "$name" | tee "$name.sha256"
+          echo "IPA_NAME=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetherNav-unsigned-ipa
+          path: |
+            ${{ env.IPA_NAME }}
+            ${{ env.IPA_NAME }}.sha256
+          retention-days: 30

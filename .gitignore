@@ -1,0 +1,8 @@
+build/
+Payload/
+*.ipa
+*.xcodeproj/
+.build/
+.swiftpm/
+__pycache__/
+DerivedData/

@@ -1,0 +1,177 @@
+import MapKit
+import NavCore
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var model: NavModel
+    @State private var showSettings = false
+    @State private var camera: MapCameraPosition = .userLocation(followsHeading: true, fallback: .automatic)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.running { TurnCard() }
+            Map(position: $camera) {
+                UserAnnotation()
+                if let r = model.mkRoute { MapPolyline(r.polyline).stroke(.cyan, lineWidth: 6) }
+                if let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
+            }
+            .mapControls { MapUserLocationButton(); MapCompass() }
+            controls
+        }
+        .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 10) {
+            if !model.running {
+                HStack {
+                    TextField("Dán link Google Maps hoặc gõ địa điểm", text: $model.destinationText)
+                        .textFieldStyle(.roundedBorder)
+                        .submitLabel(.search)
+                        .onSubmit { Task { await model.findRoute(start: false) } }
+                    Button { model.pasteDestination() } label: { Image(systemName: "doc.on.clipboard") }
+                        .accessibilityLabel("Dán")
+                }
+            }
+            if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
+            HStack {
+                if model.busy { ProgressView() }
+                if let r = model.mkRoute, !model.running {
+                    Text("\(km(Int(r.distance))) · \(Int(r.expectedTravelTime / 60)) phút").font(.subheadline)
+                }
+                Spacer()
+                watchBadge
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+            }
+            HStack {
+                if model.running {
+                    Button(role: .destructive) { model.stop() } label: {
+                        Label("Dừng", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent)
+                } else {
+                    Button { model.start() } label: {
+                        Label("Bắt đầu", systemImage: "location.north.line.fill").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).disabled(model.mkRoute == nil)
+                    Button { model.startDemo() } label: { Label("Chạy thử", systemImage: "play") }
+                        .buttonStyle(.bordered).disabled(model.mkRoute == nil)
+                }
+            }
+        }
+        .padding()
+        .background(.bar)
+    }
+
+    private var watchBadge: some View {
+        let (icon, color): (String, Color) = switch model.watch.state {
+        case .ready: ("applewatch.radiowaves.left.and.right", .green)
+        case .connecting: ("applewatch", .orange)
+        case .failed: ("applewatch.slash", .red)
+        case .off: ("applewatch", .secondary)
+        }
+        return Image(systemName: icon).foregroundStyle(color)
+    }
+}
+
+struct TurnCard: View {
+    @EnvironmentObject var model: NavModel
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: symbol(model.kind)).font(.system(size: 54, weight: .bold))
+                .foregroundStyle(model.state == .noGps ? .gray : .mint)
+            VStack(alignment: .leading) {
+                Text(model.state == .arrived ? "Đã đến" : km(model.distM)).font(.system(size: 40, weight: .bold))
+                Text(model.road.isEmpty ? " " : model.road).font(.headline).lineLimit(1)
+                Text(stateText).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding()
+        .background(Color.black)
+        .foregroundStyle(.white)
+    }
+
+    private var stateText: String {
+        switch model.state {
+        case .enroute: "Còn \(km(model.remainM))" + (model.demo ? " · chạy thử" : "")
+        case .rerouting: "Đang tìm đường lại…"
+        case .noGps: "Mất GPS"
+        case .arrived: "Đã đến nơi"
+        case .stopped: "Đã dừng"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var model: NavModel
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Dẫn đường") {
+                    Picker("Phương tiện", selection: $model.modeRaw) {
+                        ForEach(MapKitProvider.Mode.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    Stepper("Báo trước: \(model.preM) m", value: $model.preM, in: 50...500, step: 50)
+                    Stepper("Báo rẽ ngay: \(model.nowM) m", value: $model.nowM, in: 10...100, step: 10)
+                    Text("Nguồn đường: Apple Maps (miễn phí). Apple không có chế độ xe máy; chế độ Xe máy dùng đường ô tô và tránh cao tốc.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Rung và màn hình") {
+                    Toggle("Rung khi sắp rẽ", isOn: $model.vibrate)
+                    Toggle("Giữ màn hình iPhone luôn sáng khi dẫn đường", isOn: $model.keepAwake)
+                }
+                Section {
+                    switch model.watch.state {
+                    case .ready:
+                        LabeledContent("Trạng thái", value: "Đã kết nối")
+                        LabeledContent("Tin đã gửi", value: "\(model.watch.sent)")
+                        if let a = model.watch.lastAck {
+                            LabeledContent("Đồng hồ rung", value: a.vibrateOn ? "bật" : "tắt")
+                            LabeledContent("Đồng hồ đã rung", value: "\(a.played) lần")
+                        }
+                        Button("Ngắt kết nối", role: .destructive) { model.watch.disconnect() }
+                    case .connecting:
+                        ProgressView("Đang kết nối…")
+                    case let .failed(msg):
+                        Text(msg).foregroundStyle(.red)
+                        Button("Thử lại") { model.connectWatch() }
+                    case .off:
+                        Button("Kết nối đồng hồ") { model.connectWatch() }
+                    }
+                } header: {
+                    Text("Đồng hồ CMF Watch Pro 2")
+                } footer: {
+                    Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Chỉ bấm Kết nối khi đã sẵn sàng; app iPhone vẫn dẫn đường được khi không có đồng hồ.")
+                }
+                if let json = model.routeJSON {
+                    Section("Gỡ lỗi") {
+                        ShareLink(item: String(decoding: json, as: UTF8.self)) { Label("Xuất tuyến đường (JSON)", systemImage: "square.and.arrow.up") }
+                    }
+                }
+            }
+            .navigationTitle("Cài đặt")
+            .toolbar { Button("Xong") { dismiss() } }
+        }
+    }
+}
+
+func km(_ m: Int) -> String {
+    m >= 1000 ? String(format: "%.1f km", Double(m) / 1000) : "\(m) m"
+}
+
+func symbol(_ k: ManeuverKind) -> String {
+    switch k {
+    case .straight: "arrow.up"
+    case .left: "arrow.turn.up.left"
+    case .right: "arrow.turn.up.right"
+    case .keepLeft: "arrow.up.left"
+    case .keepRight: "arrow.up.right"
+    case .sharpLeft: "arrow.down.left"
+    case .sharpRight: "arrow.down.right"
+    case .uturn: "arrow.uturn.down"
+    case .roundabout: "arrow.triangle.turn.up.right.circle"
+    case .arrive: "flag.checkered"
+    }
+}

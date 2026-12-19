@@ -1,0 +1,49 @@
+# xcodegen generate -> NetherNav.xcodeproj (the GitHub Actions workflow runs it on macOS; no Mac needed).
+name: NetherNav
+options:
+  bundleIdPrefix: local.nethernav
+  developmentLanguage: vi
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  NavCore:
+    path: NavCore
+targets:
+  NetherNav:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: NavCore
+        product: NavCore
+      - package: NavCore
+        product: WatchWire
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Nether Nav
+        UILaunchScreen: {}
+        UIBackgroundModes: [location, bluetooth-central]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        NSLocationWhenInUseUsageDescription: Nether Nav dùng vị trí để dẫn đường và báo rẽ lên đồng hồ.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Nether Nav dùng vị trí để tiếp tục dẫn đường khi màn hình khóa.
+        NSBluetoothAlwaysUsageDescription: Nether Nav gửi hướng rẽ tới đồng hồ CMF Watch Pro 2.
+        ITSAppUsesNonExemptEncryption: false
+        # nethernav://go?text=… from a Shortcut on the share sheet of Google Maps
+        CFBundleURLTypes:
+          - CFBundleURLName: local.nethernav.app
+            CFBundleURLSchemes: [nethernav]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app
+        PRODUCT_NAME: NetherNav
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO

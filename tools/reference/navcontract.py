@@ -1,0 +1,124 @@
+"""Nether Navigation data contract v0 (07_G05_ARCHITECTURE_v0.3, section 4): phone/host -> watch messages.
+
+Every message: type u8, seq u16 LE, flags u8, payload; at most 128 bytes (ABI 1.1 channel limit).
+The watch app answers each message with ACK (0x81). Pure Python, no I/O: used by the simulator test,
+the virtual-lab runner and, later, as the reference for the iOS encoder.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+import struct
+
+MSG_MAX = 128
+MANEUVER, MAP_SEG, ALERT, STATUS, SETTINGS, QUERY, ACK = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x81
+KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
+         "sharp_right": 6, "uturn": 7, "roundabout": 8, "arrive": 9}
+ALERTS = {"pre_turn": 1, "turn_now": 2, "reroute": 3, "arrive": 4, "gps_lost": 5}
+STATES = {"enroute": 0, "rerouting": 1, "stopped": 2, "arrived": 3, "no_gps": 4}
+ROAD_MAX = 26          # the watch shows at most 26 characters (16 px each, built-in ASCII font)
+POINTS_PER_SEG = 30    # (128 - 4 header - 4 map header) / 4
+MAX_POINTS = 64        # watch buffer
+
+_VI = str.maketrans("àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+                    "ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ",
+                    "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd"
+                    "AAAAAAAAAAAAAAAAAEEEEEEEEEEEIIIIIOOOOOOOOOOOOOOOOOUUUUUUUUUUUYYYYYD")
+
+
+def ascii_road(name: str) -> bytes:
+    """Vietnamese street name -> watch-safe ASCII (diacritics dropped, unknown -> '?'), max ROAD_MAX."""
+    out = name.translate(_VI)
+    return bytes(c if 0x20 <= c < 0x7F else 0x3F for c in out.encode("ascii", "replace"))[:ROAD_MAX]
+
+
+class Encoder:
+    def __init__(self, start: int = 0):
+        self.seq = start & 0xFFFF
+
+    def _msg(self, kind: int, payload: bytes, flags: int = 0) -> bytes:
+        m = struct.pack("<BHB", kind, self.seq, flags) + payload
+        self.seq = (self.seq + 1) & 0xFFFF
+        if len(m) > MSG_MAX:
+            raise ValueError(f"message of {len(m)} bytes")
+        return m
+
+    def maneuver(self, kind: str, dist_m: int, road: str = "", exit_no: int = 0, step_total_m: int = 0,
+                 new_step: bool = False) -> bytes:
+        if not 0 <= dist_m <= 0xFFFFFFFF:
+            raise ValueError("distance out of range")
+        r = ascii_road(road)
+        return self._msg(MANEUVER, struct.pack("<BBIIB", KINDS[kind], exit_no, dist_m, step_total_m, len(r)) + r,
+                         1 if new_step else 0)
+
+    def map_segments(self, points: list[tuple[int, int]], scale_m: int) -> list[bytes]:
+        """Route ahead as metres (x right, y forward) relative to the rider, already heading-up."""
+        pts = [(max(-32768, min(32767, int(x))), max(-32768, min(32767, int(y)))) for x, y in points][:MAX_POINTS]
+        if len(pts) < 2:
+            raise ValueError("a route line needs two points")
+        chunks = [pts[i:i + POINTS_PER_SEG] for i in range(0, len(pts), POINTS_PER_SEG)]
+        out = []
+        for part, chunk in enumerate(chunks):
+            body = struct.pack("<BHB", (part << 4) | len(chunks), scale_m, len(chunk))
+            body += b"".join(struct.pack("<hh", x, y) for x, y in chunk)
+            out.append(self._msg(MAP_SEG, body))
+        return out
+
+    def alert(self, pattern: str) -> bytes:
+        return self._msg(ALERT, bytes([ALERTS[pattern]]))
+
+    def status(self, state: str, eta_min: int = 0, remain_m: int = 0, source: int = 0) -> bytes:
+        return self._msg(STATUS, struct.pack("<BHIB", STATES[state], eta_min, remain_m, source))
+
+    def settings(self, vibrate: bool, units: int = 0, pre_m: int = 200, now_m: int = 30) -> bytes:
+        return self._msg(SETTINGS, struct.pack("<BBHH", int(vibrate), units, pre_m, now_m))
+
+    def query(self) -> bytes:
+        return self._msg(QUERY, b"")
+
+
+@dataclass(frozen=True)
+class Ack:
+    seq: int
+    stale: bool
+    vibrate_on: bool
+    played: int
+    suppressed: int
+    msgs: int
+    map_view: bool
+    kind: int
+    dist_m: int
+    state: int
+    map_points: int
+    failed: int
+
+
+def parse_ack(data: bytes) -> Ack:
+    if len(data) != 21 or data[0] != ACK:
+        raise ValueError(f"not an ACK: {data.hex()}")
+    seq, stale, vib, played, supp, msgs, view, kind, dist, state, npts, failed = struct.unpack("<HBBHHHBBIBBH", data[1:])
+    return Ack(seq, bool(stale), bool(vib), played, supp, msgs, bool(view), kind, dist, state, npts, failed)
+
+
+class Alerter:
+    """Phone-side rule for wrist alerts: one pre-turn pulse below pre_m, one turn-now pulse below now_m, per step."""
+
+    def __init__(self, pre_m: int = 200, now_m: int = 30):
+        self.pre_m, self.now_m = pre_m, now_m
+        self.step = None
+        self.sent = set()
+
+    def update(self, step_id, dist_m: int) -> str | None:
+        if step_id != self.step:
+            self.step, self.sent = step_id, set()
+        for name, limit in (("turn_now", self.now_m), ("pre_turn", self.pre_m)):
+            if dist_m <= limit:
+                if name in self.sent:
+                    return None
+                self.sent.update({name, "pre_turn"})
+                return name
+        return None
+
+
+def map_pixel(point: tuple[int, int], scale_m: int) -> tuple[int, int]:
+    """Where the watch draws a route point (mirrors nav_dyn.rs map_xy: rider at 233,300; scale_m = 200 px)."""
+    s = max(1, scale_m)
+    return 233 + int(point[0] * 200 / s), 300 - int(point[1] * 200 / s)
