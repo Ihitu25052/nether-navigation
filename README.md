@@ -28,8 +28,17 @@ Sau đó ký và cài bằng Apple ID miễn phí (Sideloadly, AltStore…); b�
 
 Cũng có thể sao chép link Google Maps rồi bấm nút **Dán** trong app.
 
+## Dùng Google Maps làm nguồn (đọc màn hình)
+
+1. Trong app: Cài đặt → Nguồn chỉ đường → **Đọc màn hình Google Maps**.
+2. Ở màn hình chính, bấm nút tròn (nút phát màn hình của iOS) → chọn **Nether Nav** → **Bắt đầu phát**.
+3. Mở Google Maps, dẫn đường như bình thường (chế độ xe máy). App đọc băng chỉ dẫn, số mét, "Sau đó", thời gian/quãng đường còn lại và đường đi, rồi gửi sang đồng hồ.
+4. Dừng: bấm chấm đỏ trên thanh trạng thái → Dừng.
+
+Ảnh màn hình chỉ được xử lý trong máy (2 khung/giây), không lưu và không gửi đi đâu.
+
 ## Giới hạn hiện tại
 
 - Apple Maps không có chế độ xe máy: chế độ *Xe máy* dùng đường ô tô và tránh cao tốc. Dữ liệu Apple ở Việt Nam còn hạn chế.
 - Kết nối đồng hồ thật cần loader SDK trên đồng hồ (chưa làm, gate G09). Không có đồng hồ thì app iPhone vẫn tự dẫn đường và rung trên iPhone.
-- Nguồn "đọc màn hình Google Maps": bản tham chiếu `tools/reference/gscreen.py` đã đọc được băng chỉ dẫn, mũi tên (thẳng/trái/phải), ô "Sau đó", vị trí và đường đi (mini map) từ ảnh chụp; chữ sẽ do Apple Vision đọc trên iPhone. Chưa đưa vào app.
+- Nguồn "đọc màn hình Google Maps": mới thử trên 6 ảnh mẫu (ngày/đêm); mũi tên mới nhận thẳng/trái/phải (vòng xuyến, quay đầu, chếch cần thêm ảnh mẫu). Chưa chạy thật trên iPhone.
