@@ -32,4 +32,4 @@ Cũng có thể sao chép link Google Maps rồi bấm nút **Dán** trong app.
 
 - Apple Maps không có chế độ xe máy: chế độ *Xe máy* dùng đường ô tô và tránh cao tốc. Dữ liệu Apple ở Việt Nam còn hạn chế.
 - Kết nối đồng hồ thật cần loader SDK trên đồng hồ (chưa làm, gate G09). Không có đồng hồ thì app iPhone vẫn tự dẫn đường và rung trên iPhone.
-- Nguồn "đọc màn hình Google Maps" sẽ thêm sau, dùng chung hợp đồng dữ liệu v0.
+- Nguồn "đọc màn hình Google Maps": bản tham chiếu `tools/reference/gscreen.py` đã đọc được băng chỉ dẫn, mũi tên (thẳng/trái/phải), ô "Sau đó", vị trí và đường đi (mini map) từ ảnh chụp; chữ sẽ do Apple Vision đọc trên iPhone. Chưa đưa vào app.

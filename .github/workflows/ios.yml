@@ -27,7 +27,9 @@ jobs:
           python-version: "3.12"
       - name: Reference tests
         working-directory: tools/reference
-        run: python -m unittest -v test_guidance
+        run: |
+          pip install numpy pillow
+          python -m unittest -v test_guidance test_gscreen
       - name: golden.json is up to date
         run: |
           python tools/reference/make_golden.py
