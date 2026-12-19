@@ -34,6 +34,7 @@ jobs:
         run: |
           python tools/reference/make_golden.py
           git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/golden.json
+          python tools/reference/make_gscreen_golden.py
 
   ipa:
     name: Build unsigned IPA

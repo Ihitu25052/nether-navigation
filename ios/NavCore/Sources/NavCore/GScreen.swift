@@ -1,0 +1,403 @@
+import Foundation
+
+// Google Maps navigation screen reader, the Swift twin of tools/reference/gscreen.py (route source "google_screen").
+// Works on a plain RGBA pixel buffer so it is testable without UIKit; the broadcast extension feeds it frames of
+// the screen recording. Text (distance, street, ETA) comes from Apple Vision; the parsers are at the end.
+
+public struct RGBAImage: Sendable {
+    public let width: Int
+    public let height: Int
+    /// 4 bytes per pixel, R G B A, rows top to bottom.
+    public var pixels: [UInt8]
+
+    public init(width: Int, height: Int, pixels: [UInt8]) {
+        (self.width, self.height, self.pixels) = (width, height, pixels)
+    }
+
+    public init(width: Int, height: Int, fill: (UInt8, UInt8, UInt8)) {
+        self.init(width: width, height: height,
+                  pixels: [UInt8](repeating: 0, count: width * height * 4))
+        for i in 0..<(width * height) {
+            pixels[i * 4] = fill.0
+            pixels[i * 4 + 1] = fill.1
+            pixels[i * 4 + 2] = fill.2
+            pixels[i * 4 + 3] = 255
+        }
+    }
+
+    @inline(__always) public func rgb(_ x: Int, _ y: Int) -> (Int, Int, Int) {
+        let i = (y * width + x) * 4
+        return (Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2]))
+    }
+
+    public mutating func set(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8)) {
+        guard x >= 0, y >= 0, x < width, y < height else { return }
+        let i = (y * width + x) * 4
+        (pixels[i], pixels[i + 1], pixels[i + 2]) = c
+    }
+}
+
+public struct PixelBox: Equatable, Sendable {
+    public var x0, y0, x1, y1: Int
+    public var w: Int { x1 - x0 + 1 }
+    public var h: Int { y1 - y0 + 1 }
+}
+
+public struct ScreenReading: Sendable {
+    public var banner: PixelBox?
+    public var chip: PixelBox?
+    public var arrow: ManeuverKind?
+    public var thenArrow: ManeuverKind?
+    public var puck: (x: Double, y: Double)?
+    /// Route line from the marker forward, screen pixels.
+    public var route: [(x: Int, y: Int)] = []
+}
+
+public enum GScreen {
+    static let refW = 1170.0
+    /// Measured 800 m before a turn; Google zooms in near turns, so estimateScale measures each frame.
+    public static let defaultMetresPerPx = 1.0
+    static let puckAt = (x: 0.5, y: 0.772)
+
+    static func teal(_ c: (Int, Int, Int)) -> Bool {
+        c.0 < 40 && c.1 > 60 && c.1 < 125 && c.2 > 60 && c.2 < 130 && abs(c.1 - c.2) < 15
+    }
+
+    static func route(_ c: (Int, Int, Int)) -> Bool {
+        let violet = c.2 > 200 && c.0 < 130 && c.1 < 70 && c.2 - c.0 > 120
+        let cyan = c.0 < 90 && c.1 > 190 && c.2 > 210
+        return violet || cyan
+    }
+
+    static func puck(_ c: (Int, Int, Int)) -> Bool { c.0 < 50 && c.1 > 60 && c.1 < 120 && c.2 > 235 }
+    static func white(_ c: (Int, Int, Int)) -> Bool { c.0 > 200 && c.1 > 200 && c.2 > 200 }
+
+    static func scaled(_ v: Double, _ img: RGBAImage) -> Int { Int((v * Double(img.width) / refW).rounded()) }
+
+    public static func read(_ img: RGBAImage) -> ScreenReading {
+        var s = ScreenReading()
+        (s.banner, s.chip) = findBanner(img)
+        if let b = s.banner { s.arrow = classifyArrow(glyph(img, b, from: 0, to: 0.18)) }
+        if let c = s.chip { s.thenArrow = classifyArrow(chipIcon(img, c)) }
+        let top = (s.chip ?? s.banner).map { $0.y1 + 1 } ?? 0
+        let bottom = Int(Double(img.height) * 0.86)
+        let p = findPuck(img, top: top)
+        s.puck = p
+        s.route = routePoints(img, puck: p, top: top, bottom: bottom)
+        return s
+    }
+
+    /// Main banner: teal rows wider than 60 % of the screen; chip ("Sau đó"): narrower teal rows right below.
+    public static func findBanner(_ img: RGBAImage) -> (PixelBox?, PixelBox?) {
+        let W = img.width, H = img.height / 2
+        var rows = [Int](repeating: 0, count: H)
+        for y in 0..<H { for x in 0..<W where teal(img.rgb(x, y)) { rows[y] += 1 } }
+        let wide = Double(W) * 0.6
+        guard let y0 = rows.firstIndex(where: { Double($0) > wide }) else { return (nil, nil) }
+        var y1 = y0
+        while y1 + 1 < H, Double(rows[y1 + 1]) > wide { y1 += 1 }
+        func cols(_ a: Int, _ b: Int) -> (Int, Int)? {
+            var first: Int?, last = 0
+            for x in 0..<W {
+                var n = 0
+                for y in a...b where teal(img.rgb(x, y)) { n += 1 }
+                if Double(n) > Double(b - a) * 0.5 { if first == nil { first = x }; last = x }
+            }
+            return first.map { ($0, last) }
+        }
+        guard let (bx0, bx1) = cols(y0, y1) else { return (nil, nil) }
+        let banner = PixelBox(x0: bx0, y0: y0, x1: bx1, y1: y1)
+        var y = y1 + 1
+        var narrow: [Int] = []
+        while y < H, Double(rows[y]) > Double(W) * 0.1, Double(rows[y]) <= wide { narrow.append(y); y += 1 }
+        var chip: PixelBox?
+        if narrow.count > scaled(20, img), let (cx0, cx1) = cols(narrow[0], narrow[narrow.count - 1]) {
+            chip = PixelBox(x0: cx0, y0: narrow[0], x1: cx1, y1: narrow[narrow.count - 1])
+        }
+        return (banner, chip)
+    }
+
+    /// White pixels as a bitmap [row][col].
+    typealias Mask = [[Bool]]
+
+    static func crop(_ m: Mask) -> Mask? {
+        let ys = m.indices.filter { m[$0].contains(true) }
+        guard let ya = ys.first, let yb = ys.last else { return nil }
+        let w = m[0].count
+        let xs = (0..<w).filter { x in m[ya...yb].contains { $0[x] } }
+        guard let xa = xs.first, let xb = xs.last else { return nil }
+        return m[ya...yb].map { Array($0[xa...xb]) }
+    }
+
+    static func whiteMask(_ img: RGBAImage, x0: Int, y0: Int, x1: Int, y1: Int) -> Mask {
+        guard x1 > x0, y1 > y0 else { return [] }
+        return (y0..<y1).map { y in (x0..<x1).map { x in white(img.rgb(x, y)) } }
+    }
+
+    static func glyph(_ img: RGBAImage, _ b: PixelBox, from: Double, to: Double) -> Mask? {
+        let r = scaled(36, img)
+        let m = whiteMask(img, x0: max(b.x0 + r, b.x0 + Int(Double(b.w) * from)), y0: b.y0 + r,
+                          x1: b.x0 + Int(Double(b.w) * to), y1: b.y1 + 1 - r)
+        guard m.reduce(0, { $0 + $1.filter { $0 }.count }) >= 30, var sub = crop(m) else { return nil }
+        // the arrow is the top block of rows; the distance ("200m") may sit under it after a clear gap
+        let gap = scaled(18, img)
+        var end = 0, blank = 0
+        for (y, row) in sub.enumerated() {
+            if row.contains(true) { (end, blank) = (y, 0) } else { blank += 1; if blank >= gap { break } }
+        }
+        sub = Array(sub[0...end])
+        return crop(sub)
+    }
+
+    static func chipIcon(_ img: RGBAImage, _ c: PixelBox) -> Mask? {
+        let r = scaled(36, img)
+        let m = whiteMask(img, x0: c.x0 + r, y0: c.y0 + r, x1: c.x1 + 1 - r, y1: c.y1 + 1 - r)
+        guard let w = m.first?.count else { return nil }
+        let cols = (0..<w).map { x in m.contains { $0[x] } }
+        var runs: [(Int, Int)] = []
+        var start: Int?
+        for (x, on) in cols.enumerated() {
+            if on, start == nil { start = x }
+            if !on, let s = start { runs.append((s, x - 1)); start = nil }
+        }
+        if let s = start { runs.append((s, w - 1)) }
+        guard var last = runs.first else { return nil }
+        for run in runs.dropFirst() {
+            if run.0 - last.1 <= 6 { last.1 = run.1 } else { last = run }
+        }
+        return crop(m.map { Array($0[last.0...last.1]) })
+    }
+
+    /// Where the head of a white arrow icon is compared with its stem.
+    static func classifyArrow(_ m: Mask?) -> ManeuverKind? {
+        guard let m, let w0 = m.first?.count, w0 > 0 else { return nil }
+        let h = Double(m.count), w = Double(w0)
+        var top: [Double] = [], bottom: [Double] = []
+        for (y, row) in m.enumerated() {
+            for (x, on) in row.enumerated() where on {
+                if Double(y) < h / 2 { top.append(Double(x)) } else { bottom.append(Double(x)) }
+            }
+        }
+        guard !top.isEmpty, !bottom.isEmpty else { return nil }
+        let lean = (top.reduce(0, +) / Double(top.count) - bottom.reduce(0, +) / Double(bottom.count)) / w
+        if h > 1.4 * w && abs(lean) < 0.12 { return .straight }
+        if lean > 0.12 { return .right }
+        if lean < -0.12 { return .left }
+        return abs(lean) < 0.05 ? .straight : nil
+    }
+
+    /// The blue arrow by day; at night Google draws a car, which sits at a fixed spot.
+    static func findPuck(_ img: RGBAImage, top: Int) -> (x: Double, y: Double) {
+        let W = img.width, H = img.height
+        var sx = 0.0, sy = 0.0, n = 0
+        for y in top..<Int(Double(H) * 0.86) {
+            for x in Int(Double(W) * 0.25)..<Int(Double(W) * 0.75) where puck(img.rgb(x, y)) {
+                sx += Double(x); sy += Double(y); n += 1
+            }
+        }
+        let k = Double(W) / refW
+        if Double(n) >= 200 * k * k { return (sx / Double(n), sy / Double(n)) }
+        return (Double(W) * puckAt.x, Double(H) * puckAt.y)
+    }
+
+    /// Follows the route line from the marker forward (see gscreen.py route_points).
+    static func routePoints(_ img: RGBAImage, puck p: (x: Double, y: Double), top: Int, bottom: Int,
+                            maxPoints: Int = 30) -> [(x: Int, y: Int)] {
+        let W = img.width, H = img.height
+        func on(_ x: Double, _ y: Double) -> Bool {
+            let xi = Int(x.rounded()), yi = Int(y.rounded())
+            return xi >= 0 && xi < W && yi >= top && yi < bottom && yi < H && route(img.rgb(xi, yi))
+        }
+        let R = 45 * Double(W) / refW
+        // nearest route pixel to the marker, sampled every 2 px
+        var best: (Double, Double, Double)?
+        var count = 0
+        for y in stride(from: top, to: min(bottom, H), by: 2) {
+            for x in stride(from: 0, to: W, by: 2) where route(img.rgb(x, y)) {
+                count += 1
+                let d = (Double(x) - p.x) * (Double(x) - p.x) + (Double(y) - p.y) * (Double(y) - p.y)
+                if best == nil || d < best!.2 { best = (Double(x), Double(y), d) }
+            }
+        }
+        let k = Double(W) / refW
+        guard let start = best, Double(count * 4) >= 50 * k * k, start.2 <= (16 * R) * (16 * R) else { return [] }
+        var cur = (x: start.0, y: start.1)
+        func point(_ ang: Double, _ r: Double) -> (Double, Double) {
+            (cur.x + r * sin(ang * .pi / 180), cur.y - r * cos(ang * .pi / 180))
+        }
+        func runs(_ angles: [Double], _ r: Double) -> [[Double]] {
+            var out: [[Double]] = [], run: [Double] = []
+            for a in angles {
+                let q = point(a, r)
+                if on(q.0, q.1) { run.append(a) } else if !run.isEmpty { out.append(run); run = [] }
+            }
+            if !run.isEmpty { out.append(run) }
+            return out
+        }
+        func mean(_ v: [Double]) -> Double { v.reduce(0, +) / Double(v.count) }
+        var heading: Double?
+        for r in [R, 2 * R] {
+            let all = stride(from: -180.0, to: 180.0, by: 5.0).map { $0 }
+            var rs = runs(all, r)
+            if rs.count > 1, let f = rs.first, let l = rs.last, f.first == -180, l.last == 175 {
+                rs[0] = l.map { $0 - 360 } + f
+                rs.removeLast()
+            }
+            if !rs.isEmpty {
+                heading = rs.map(mean).min { abs(pymod($0 + 180, 360) - 180) < abs(pymod($1 + 180, 360) - 180) }
+                break
+            }
+        }
+        var pts = [(x: Int(cur.x), y: Int(cur.y))]
+        guard var h = heading else { return pts }
+        for _ in 0..<200 {
+            var moved = false
+            for r in (1...7).map({ Double($0) * R }) {
+                let rs = runs(stride(from: h - 100, through: h + 100, by: 5.0).map { $0 }, r)
+                if let pick = rs.min(by: { abs(mean($0) - h) < abs(mean($1) - h) }) {
+                    let a = mean(pick)
+                    let q = point(a, r)
+                    cur = (q.0, q.1)
+                    h = a
+                    moved = true
+                    break
+                }
+            }
+            guard moved, cur.y >= Double(top), cur.y < Double(bottom), cur.x >= 0, cur.x < Double(W) else { break }
+            pts.append((Int(cur.x), Int(cur.y)))
+        }
+        let step = max(1, (pts.count + maxPoints - 1) / maxPoints)
+        var out = stride(from: 0, to: pts.count, by: step).map { pts[$0] }
+        if let l = pts.last, out.last! != l, out.count < maxPoints { out.append(l) }
+        return Array(out.prefix(maxPoints))
+    }
+
+    static func bendIndex(_ px: [(x: Double, y: Double)], minTurn: Double = 35) -> Int? {
+        guard px.count >= 3 else { return nil }
+        for i in 1..<(px.count - 1) {
+            let a = px[i - 1], b = px[i], c = px[i + 1]
+            let h1 = atan2(b.x - a.x, a.y - b.y) * radToDeg
+            let h2 = atan2(c.x - b.x, b.y - c.y) * radToDeg
+            if abs(pymod(h2 - h1 + 180, 360) - 180) > minTurn { return i }
+        }
+        return nil
+    }
+
+    /// Metres per reference pixel from the banner distance and where the route bends on screen; nil when the
+    /// turn is not on screen or right under the marker.
+    public static func estimateScale(_ s: ScreenReading, width: Int, dist: Int?) -> Double? {
+        guard let dist, dist > 0, let p = s.puck, s.route.count >= 5 else { return nil }
+        let lead: [(x: Double, y: Double)] = [(p.x, p.y + 60 * Double(width) / refW), (p.x, p.y)]
+        let pts = lead + s.route.map { (Double($0.x), Double($0.y)) }
+        guard let i = bendIndex(pts) else { return nil }
+        let path = Array(pts[1...i])
+        var len = 0.0
+        for j in 1..<max(1, path.count) { len += hypot(path[j].x - path[j - 1].x, path[j].y - path[j - 1].y) }
+        len *= refW / Double(width)
+        return len < 60 ? nil : Double(dist) / len
+    }
+
+    /// Route pixels -> contract metres (x right, y forward), turned so the first ~40 m point straight up.
+    public static func mapMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
+                                 align: Bool = true) -> [(Int, Int)] {
+        guard let p = s.puck, !s.route.isEmpty else { return [] }
+        let k = metresPerPx * refW / Double(width)
+        var pts = s.route.map { ((Double($0.x) - p.x) * k, (p.y - Double($0.y)) * k) }
+        if align {
+            let ref = pts.first { hypot($0.0, $0.1) >= 40 } ?? pts[pts.count - 1]
+            let ang = atan2(ref.0, ref.1)
+            let c = cos(ang), sn = sin(ang)
+            pts = pts.map { ($0.0 * c - $0.1 * sn, $0.0 * sn + $0.1 * c) }
+        }
+        return pts.map { (pyRound($0.0), pyRound($0.1)) }
+    }
+}
+
+// MARK: text from Vision
+
+public struct BannerText: Equatable, Sendable {
+    public var dist: Int?
+    public var road: String
+    public var instruction: String
+}
+
+public struct FooterText: Equatable, Sendable {
+    public var etaMin: Int?
+    public var remain: Int?
+    public var arriveClock: String?
+}
+
+public enum ScreenText {
+    private static func re(_ p: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: p, options: [.caseInsensitive])
+    }
+
+    private static let distRe = re("(\\d+(?:[.,]\\d+)?)\\s*(km|m)\\b")
+    private static let distOnly = re("^[\\d.,]+\\s*(?:km|m)$")
+    private static let towardRe = re("^(?:về phía|hướng về|toward|towards)\\s+(.+)$")
+    private static let verbRe = re("^(?:đi thẳng|đi tiếp|tiếp tục|rẽ|quay đầu|chếch|giữ|nhập|đi theo|đến|head|continue|"
+        + "turn|keep|make|merge|take|slight|go straight|arrive)")
+    private static let minRe = re("(\\d+)\\s*(?:phút|min)")
+    private static let hoursRe = re("(\\d+)\\s*(?:giờ|h|hr)\\b(?:\\s*(\\d+)\\b(?!\\s*(?:km|m)\\b))?")
+    private static let clockRe = re("\\b(\\d{1,2}):(\\d{2})\\b")
+
+    private static func first(_ r: NSRegularExpression, _ s: String) -> [String?]? {
+        guard let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+        return (0..<m.numberOfRanges).map { Range(m.range(at: $0), in: s).map { String(s[$0]) } }
+    }
+
+    /// "200 m" -> 200, "1,6 km" -> 1600.
+    public static func metres(_ s: String) -> Int? {
+        guard let g = first(distRe, s), let v = Double(g[1]!.replacingOccurrences(of: ",", with: ".")) else {
+            return nil
+        }
+        return g[2]!.lowercased() == "km" ? pyRound(v * 1000) : pyRound(v)
+    }
+
+    public static func banner(_ lines: [String]) -> BannerText {
+        var dist: Int?
+        var rest: [String] = []
+        for ln in joinUnits(lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }) {
+            if dist == nil, first(distOnly, ln) != nil, let d = metres(ln) { dist = d } else { rest.append(ln) }
+        }
+        let text = rest.joined(separator: " ")
+        let road: String
+        if let g = first(towardRe, text), let r = g[1] {
+            road = r.trimmingCharacters(in: .whitespaces)
+        } else {
+            let r = roadFrom(text)
+            road = !r.isEmpty ? r : (first(verbRe, text) != nil ? "" : text)
+        }
+        return BannerText(dist: dist, road: road, instruction: text)
+    }
+
+    private static let numRe = re("^\\d+(?:[.,]\\d+)?$")
+    private static let unitRe = re("^k?m$")
+    private static let leadRe = re("^(\\d+(?:[.,]\\d+)?\\s*(?:km|m))\\s+(.+)$")
+
+    /// OCR may split Google's "800m" (small grey unit) into "800" and "m", or merge it with the street.
+    static func joinUnits(_ lines: [String]) -> [String] {
+        let unit = lines.first { first(unitRe, $0) != nil }
+        var out: [String] = []
+        for l in lines {
+            if first(unitRe, l) != nil { continue }
+            if first(numRe, l) != nil {
+                out.append("\(l) \(unit ?? (l.contains(",") || l.contains(".") ? "km" : "m"))")
+            } else if let g = first(leadRe, l), let a = g[1], let b = g[2] {
+                out += [a, b]
+            } else {
+                out.append(l)
+            }
+        }
+        return out
+    }
+
+    public static func footer(_ lines: [String]) -> FooterText {
+        let text = lines.joined(separator: " ")
+        let mins = first(minRe, text), hours = first(hoursRe, text)
+        var eta = (hours.flatMap { Int($0[1]!) } ?? 0) * 60 + (mins.flatMap { Int($0[1]!) } ?? 0)
+        if let h = hours, mins == nil, let e = h[2], let extra = Int(e) { eta += extra }
+        return FooterText(etaMin: mins != nil || hours != nil ? eta : nil, remain: metres(text),
+                          arriveClock: first(clockRe, text).flatMap { $0[0] })
+    }
+}

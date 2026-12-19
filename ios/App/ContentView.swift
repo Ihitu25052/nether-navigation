@@ -21,7 +21,43 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) { SettingsView().environmentObject(model) }
     }
 
-    private var controls: some View {
+    @ViewBuilder private var controls: some View {
+        if model.usesGoogleScreen { googleControls } else { appleControls }
+    }
+
+    private var googleControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                BroadcastPicker().frame(width: 44, height: 44)
+                VStack(alignment: .leading) {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in Text(screenStatus).font(.headline) }
+                    Text("Bấm nút tròn, chọn Nether Nav rồi Bắt đầu phát. Sau đó mở Google Maps và dẫn đường như bình thường.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                watchBadge
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+            }
+            if model.running {
+                Button(role: .destructive) { model.stop() } label: {
+                    Label("Tạm dừng gửi", systemImage: "pause.fill").frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+            } else if model.lastScreen != nil {
+                Button { model.resumeScreen() } label: {
+                    Label("Tiếp tục gửi", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .background(.bar)
+    }
+
+    private var screenStatus: String {
+        guard let t = model.lastScreen else { return "Chưa đọc màn hình Google Maps" }
+        return Date().timeIntervalSince(t) < 5 ? "Đang đọc Google Maps" : "Mất tín hiệu từ Google Maps"
+    }
+
+    private var appleControls: some View {
         VStack(spacing: 10) {
             if !model.running {
                 HStack {
@@ -85,6 +121,12 @@ struct TurnCard: View {
                 Text(stateText).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if let t = model.thenKind, model.usesGoogleScreen {
+                VStack {
+                    Text("Sau đó").font(.caption)
+                    Image(systemName: symbol(t)).font(.title2)
+                }
+            }
         }
         .padding()
         .background(Color.black)
@@ -109,8 +151,20 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Nguồn chỉ đường") {
+                    Picker("Nguồn", selection: $model.source) {
+                        Text("Apple Maps trong app").tag("apple")
+                        Text("Đọc màn hình Google Maps").tag("google")
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    Text(model.usesGoogleScreen
+                         ? "Google Maps tự tìm đường (có chế độ xe máy). App đọc băng chỉ dẫn, số mét và đường đi trên màn hình qua tính năng phát màn hình của iOS; ảnh không được lưu hay gửi đi đâu. iOS hiện chấm đỏ khi đang phát."
+                         : "Apple Maps tìm đường ngay trong app, miễn phí.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Dẫn đường") {
-                    Picker("Phương tiện", selection: $model.modeRaw) {
+                    Picker("Phương tiện (Apple Maps)", selection: $model.modeRaw) {
                         ForEach(MapKitProvider.Mode.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                     Stepper("Báo trước: \(model.preM) m", value: $model.preM, in: 50...500, step: 50)

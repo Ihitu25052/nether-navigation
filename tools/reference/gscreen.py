@@ -372,8 +372,9 @@ class Banner:
 
 def parse_banner(lines: list[str]) -> Banner:
     """Banner text lines, top to bottom. A distance line is optional (Google drops it on the first step)."""
+    lines = _join_units([l.strip() for l in lines if l.strip()])
     dist, rest = None, []
-    for ln in (l.strip() for l in lines):
+    for ln in lines:
         if not ln:
             continue
         d = metres(ln) if dist is None and re.fullmatch(r"[\d.,]+\s*(?:km|m)", ln, re.I) else None
@@ -386,6 +387,30 @@ def parse_banner(lines: list[str]) -> Banner:
     m = _TOWARD.match(text)
     road = m.group(1).strip() if m else (road_from(text) or ("" if _VERB.match(text) else text))
     return Banner(dist, road, text)
+
+
+_NUM = re.compile(r"^\d+(?:[.,]\d+)?$")
+_UNIT = re.compile(r"^k?m$", re.I)
+_LEAD = re.compile(r"^(\d+(?:[.,]\d+)?\s*(?:km|m))\s+(.+)$", re.I)
+
+
+def _join_units(lines: list[str]) -> list[str]:
+    """OCR may split Google's "800m" (small grey unit) into "800" and "m", or merge it with the street."""
+    out = []
+    unit = next((l for l in lines if _UNIT.match(l)), None)
+    for l in lines:
+        if _UNIT.match(l):
+            continue
+        if _NUM.match(l):
+            u = unit or ("km" if ("," in l or "." in l) else "m")
+            out.append(f"{l} {u}")
+            continue
+        m = _LEAD.match(l)
+        if m:
+            out += [m.group(1), m.group(2)]
+            continue
+        out.append(l)
+    return out
 
 
 @dataclass

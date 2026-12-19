@@ -13,6 +13,6 @@ let package = Package(
     targets: [
         .target(name: "NavCore"),
         .target(name: "WatchWire"),
-        .testTarget(name: "NavCoreTests", dependencies: ["NavCore", "WatchWire"], resources: [.copy("golden.json")]),
+        .testTarget(name: "NavCoreTests", dependencies: ["NavCore", "WatchWire"], resources: [.copy("golden.json"), .copy("gscreen-golden.json")]),
     ]
 )

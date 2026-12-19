@@ -1,0 +1,111 @@
+import Foundation
+
+/// What the broadcast extension sends the app for one frame of Google Maps (JSON over UDP on 127.0.0.1).
+public struct ScreenReport: Codable, Sendable, Equatable {
+    public static let port: UInt16 = 47999
+
+    public var t: Double
+    public var width: Int
+    public var height: Int
+    public var banner: Bool
+    public var arrow: String?
+    public var thenArrow: String?
+    public var bannerLines: [String]
+    public var footerLines: [String]
+    public var puck: [Double]?
+    public var route: [[Int]]
+
+    public init(t: Double, width: Int, height: Int, reading r: ScreenReading, bannerLines: [String],
+                footerLines: [String]) {
+        self.t = t
+        self.width = width
+        self.height = height
+        banner = r.banner != nil
+        arrow = r.arrow?.rawValue
+        thenArrow = r.thenArrow?.rawValue
+        self.bannerLines = bannerLines
+        self.footerLines = footerLines
+        puck = r.puck.map { [$0.x, $0.y] }
+        route = r.route.map { [$0.x, $0.y] }
+    }
+
+    public var reading: ScreenReading {
+        var r = ScreenReading()
+        r.arrow = arrow.flatMap(ManeuverKind.init(rawValue:))
+        r.thenArrow = thenArrow.flatMap(ManeuverKind.init(rawValue:))
+        r.puck = puck.flatMap { $0.count == 2 ? (x: $0[0], y: $0[1]) : nil }
+        r.route = route.compactMap { $0.count == 2 ? (x: $0[0], y: $0[1]) : nil }
+        return r
+    }
+}
+
+/// Turns screen reports into contract messages: the "google_screen" twin of Guidance. Google computes the route;
+/// this only tracks steps (a new street, arrow or a jump in distance), wrist alerts, the mini map and status.
+public struct ScreenGuidance: Sendable {
+    public static let statusEvery = 5
+    public static let mapScale: UInt16 = 300
+
+    public var enc: Encoder
+    public var alerter: Alerter
+    public private(set) var kind: ManeuverKind = .straight
+    public private(set) var dist: Int?
+    public private(set) var road = ""
+    public private(set) var thenKind: ManeuverKind?
+    public private(set) var footer = FooterText(etaMin: nil, remain: nil, arriveClock: nil)
+    public private(set) var state: NavState = .enroute
+    /// Metres per reference pixel of Google's map, measured when the next turn is on screen.
+    public private(set) var metresPerPx = GScreen.defaultMetresPerPx
+    var step = 0
+    var n = 0
+
+    public init(encoder: Encoder = Encoder(), preM: Int = 200, nowM: Int = 30) {
+        enc = encoder
+        alerter = Alerter(preM: preM, nowM: nowM)
+    }
+
+    public mutating func update(_ rep: ScreenReport) throws -> [Data] {
+        guard rep.banner else { return [] } // not navigating (or Google is not on screen): the watch goes stale
+        n += 1
+        var out: [Data] = []
+        let reading = rep.reading
+        let text = ScreenText.banner(rep.bannerLines)
+        footer = ScreenText.footer(rep.footerLines)
+        let newKind = reading.arrow ?? kind
+        let prevState = state
+        // a new step: another street or arrow, or the distance grew (Google moved on to the next instruction)
+        var isNew = n == 1 || text.road != road || newKind != kind
+        if let d = text.dist, let old = dist, d > old + 50 { isNew = true }
+        if isNew { step += 1 }
+        kind = newKind
+        road = text.road
+        thenKind = reading.thenArrow
+        // no distance on the banner: Google drops it while the turn is happening, or on the first instruction
+        dist = text.dist ?? (isNew ? nil : (dist.map { $0 <= 60 ? 0 : $0 }))
+        if let r = footer.remain, r <= 30 {
+            state = .arrived
+        } else if state == .arrived {
+            state = .enroute
+        }
+        if state == .arrived {
+            if prevState != .arrived {
+                out.append(try enc.maneuver(.arrive, dist: 0, road: road, newStep: true))
+                out.append(try enc.alert(.arrive))
+            }
+        } else {
+            out.append(try enc.maneuver(kind, dist: UInt32(max(0, dist ?? 0)), road: road, newStep: isNew))
+            if let d = dist, kind != .straight, let a = alerter.update(step: step, dist: d) {
+                out.append(try enc.alert(a))
+            }
+            if let k = GScreen.estimateScale(reading, width: rep.width, dist: dist) {
+                metresPerPx = 0.5 * metresPerPx + 0.5 * k
+            }
+            let pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx)
+            if pts.count >= 2 { out += try enc.mapSegments(pts, scale: Self.mapScale) }
+        }
+        if state != prevState || n % Self.statusEvery == 1 {
+            out.append(try enc.status(state, etaMin: UInt16(clamping: footer.etaMin ?? 0),
+                                      remain: UInt32(clamping: footer.remain ?? 0), source: .googleScreen))
+        }
+        return out
+    }
+}

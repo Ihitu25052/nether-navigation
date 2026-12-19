@@ -1,0 +1,85 @@
+import CoreImage
+import Network
+import NavCore
+import ReplayKit
+import Vision
+
+/// ReplayKit broadcast extension: while the user "broadcasts" the screen to Nether Nav, reads Google Maps' banner,
+/// footer and route line twice a second and hands a small report to the app over UDP on 127.0.0.1. Nothing leaves
+/// the phone; frames are never stored. Memory is tight here (about 50 MB), so frames are scaled down to 390 px wide
+/// for the pixel work and Vision reads text only inside the banner and the footer.
+final class SampleHandler: RPBroadcastSampleHandler {
+    private let ci = CIContext(options: [.cacheIntermediates: false])
+    private let queue = DispatchQueue(label: "nethernav.screen")
+    private var busy = false
+    private var last = Date.distantPast
+    private var conn: NWConnection?
+    private static let workWidth = 390
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        let c = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: ScreenReport.port)!, using: .udp)
+        c.start(queue: queue)
+        conn = c
+    }
+
+    override func broadcastFinished() {
+        conn?.cancel()
+        conn = nil
+    }
+
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with type: RPSampleBufferType) {
+        guard type == .video, !busy, Date().timeIntervalSince(last) >= 0.5,
+              let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        busy = true
+        last = Date()
+        // keep the buffer alive while the queue works on it
+        let buffer = pb
+        queue.async { [weak self] in
+            defer { self?.busy = false }
+            autoreleasepool { self?.handle(buffer) }
+        }
+    }
+
+    private func handle(_ pb: CVPixelBuffer) {
+        let full = CIImage(cvPixelBuffer: pb)
+        let W = full.extent.width, H = full.extent.height
+        guard W > 0, H > W else { return } // portrait only
+        let k = CGFloat(Self.workWidth) / W
+        let small = full.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        let w = Self.workWidth, h = Int((H * k).rounded(.down))
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { buf in
+            ci.render(small, toBitmap: buf.baseAddress!, rowBytes: w * 4,
+                      bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8,
+                      colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        }
+        let img = RGBAImage(width: w, height: h, pixels: px)
+        let r = GScreen.read(img)
+        var bannerLines: [String] = [], footerLines: [String] = []
+        if let b = r.banner {
+            // banner + its distance; image rows are top-down, Vision's region is bottom-up and normalised
+            let roi = CGRect(x: Double(b.x0) / Double(w), y: 1 - Double(b.y1 + 1) / Double(h),
+                             width: Double(b.w) / Double(w), height: Double(b.h) / Double(h))
+            bannerLines = text(pb, roi)
+            let foot = CGRect(x: 0.15, y: 0.02, width: 0.55, height: 0.12)
+            footerLines = text(pb, foot)
+        }
+        let rep = ScreenReport(t: Date().timeIntervalSince1970, width: w, height: h, reading: r,
+                               bannerLines: bannerLines, footerLines: footerLines)
+        if let data = try? JSONEncoder().encode(rep) {
+            conn?.send(content: data, completion: .idempotent)
+        }
+    }
+
+    /// Text lines inside a region, top to bottom.
+    private func text(_ pb: CVPixelBuffer, _ roi: CGRect) -> [String] {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["vi-VN", "en-US"]
+        req.usesLanguageCorrection = false
+        req.regionOfInterest = roi
+        try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        let obs = (req.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+        return obs.compactMap { $0.topCandidates(1).first?.string }
+    }
+}

@@ -18,6 +18,8 @@ targets:
         product: NavCore
       - package: NavCore
         product: WatchWire
+      - target: NetherNavBroadcast
+        embed: true
     info:
       path: App/Info.plist
       properties:
@@ -40,10 +42,41 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app
         PRODUCT_NAME: NetherNav
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+  NetherNavBroadcast:
+    type: app-extension
+    platform: iOS
+    sources: [Broadcast]
+    dependencies:
+      - package: NavCore
+        product: NavCore
+      - sdk: ReplayKit.framework
+      - sdk: Vision.framework
+    info:
+      path: Broadcast/Info.plist
+      properties:
+        CFBundleDisplayName: Nether Nav
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app.broadcast
+        PRODUCT_NAME: NetherNavBroadcast
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: NO

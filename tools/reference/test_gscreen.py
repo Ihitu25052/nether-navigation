@@ -56,6 +56,10 @@ class Text(unittest.TestCase):
         self.assertEqual((b.dist_m, b.road), (200, "Nguyễn Huệ"))
         b = g.parse_banner(["200m", "Đi thẳng"])
         self.assertEqual((b.dist_m, b.road), (200, ""))
+        self.assertEqual(g.parse_banner(["Liên Hà", "800", "m"]).dist_m, 800)
+        b = g.parse_banner(["800m Liên Hà"])
+        self.assertEqual((b.dist_m, b.road), (800, "Liên Hà"))
+        self.assertEqual(g.parse_banner(["1,2", "Điện Biên Phủ"]).dist_m, 1200)
         b = g.parse_banner(["1,2 km", "Điện Biên Phủ"])
         self.assertEqual((b.dist_m, b.road), (1200, "Điện Biên Phủ"))
 

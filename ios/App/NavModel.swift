@@ -13,6 +13,8 @@ import UIKit
     @AppStorage("mode") var modeRaw = MapKitProvider.Mode.motorbike.rawValue
     @AppStorage("preM") var preM = 200
     @AppStorage("nowM") var nowM = 30
+    /// "apple": Apple Maps route in this app; "google": read Google Maps' screen (broadcast extension).
+    @AppStorage("source") var source = "apple" { didSet { sourceChanged() } }
 
     @Published var destinationText = ""
     @Published private(set) var destination: MKMapItem?
@@ -28,6 +30,9 @@ import UIKit
     @Published private(set) var remainM = 0
     @Published private(set) var state: NavState = .enroute
     @Published private(set) var location: CLLocation?
+    /// Google-screen source: time of the last report, and Google's next-next turn ("Sau đó").
+    @Published private(set) var lastScreen: Date?
+    @Published private(set) var thenKind: ManeuverKind?
 
     let watch = WatchLink()
     var mode: MapKitProvider.Mode { MapKitProvider.Mode(rawValue: modeRaw) ?? .motorbike }
@@ -39,6 +44,8 @@ import UIKit
     private var demoTask: Task<Void, Never>?
     private var lastFix = Date.distantPast
     private var watchdog: Timer?
+    private let screen = ScreenListener()
+    private var screenGuidance = ScreenGuidance()
 
     override init() {
         super.init()
@@ -48,6 +55,59 @@ import UIKit
         lm.distanceFilter = kCLDistanceFilterNone
         lm.requestWhenInUseAuthorization()
         lm.startUpdatingLocation()
+        screen.onReport = { [weak self] rep in
+            Task { @MainActor in self?.feedScreen(rep) }
+        }
+        sourceChanged()
+    }
+
+    var usesGoogleScreen: Bool { source == "google" }
+
+    private var screenPaused = false
+
+    private func sourceChanged() {
+        if usesGoogleScreen {
+            screen.start()
+            // stay alive in the background while Google Maps is in front: location updates keep the app running
+            lm.allowsBackgroundLocationUpdates = true
+            lm.showsBackgroundLocationIndicator = true
+        } else {
+            screen.stop()
+            if !running { lm.allowsBackgroundLocationUpdates = false }
+        }
+    }
+
+    /// Start/stop for the Google-screen source (the broadcast itself is started with Apple's button).
+    func resumeScreen() {
+        screenPaused = false
+    }
+
+    // MARK: Google Maps screen source
+
+    /// One frame read by the broadcast extension. Google computes the route; we only relay it.
+    private func feedScreen(_ rep: ScreenReport) {
+        guard usesGoogleScreen, !screenPaused else { return }
+        lastScreen = Date()
+        if !running {
+            running = true
+            state = .enroute
+            applyKeepAwake()
+            sendSettings()
+        }
+        screenGuidance.enc = enc
+        screenGuidance.alerter.preM = preM
+        screenGuidance.alerter.nowM = nowM
+        let msgs = (try? screenGuidance.update(rep)) ?? []
+        enc = screenGuidance.enc
+        guard !msgs.isEmpty else { return }
+        kind = screenGuidance.kind
+        distM = screenGuidance.dist ?? 0
+        road = screenGuidance.road
+        thenKind = screenGuidance.thenKind
+        remainM = screenGuidance.footer.remain ?? remainM
+        state = screenGuidance.state
+        watch.send(msgs)
+        if msgs.contains(where: { $0.first == MsgType.alert.rawValue }) { phoneHaptic() }
     }
 
     // MARK: destination
@@ -117,10 +177,12 @@ import UIKit
 
     func stop() {
         running = false
+        if usesGoogleScreen { screenPaused = true }
+        screenGuidance = ScreenGuidance()
         demoTask?.cancel()
         demo = false
         watchdog?.invalidate()
-        lm.allowsBackgroundLocationUpdates = false
+        lm.allowsBackgroundLocationUpdates = usesGoogleScreen
         if let msg = try? enc.status(.stopped, source: guidance?.route.source ?? .unknown) { watch.send([msg]) }
         applyKeepAwake()
     }
@@ -149,7 +211,7 @@ import UIKit
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         location = loc
-        guard running, !demo, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
+        guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
         feed(Fix(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, accuracy: loc.horizontalAccuracy,
                  speed: loc.speed >= 0 ? loc.speed : nil))
     }
