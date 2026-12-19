@@ -1,5 +1,5 @@
 """Google Maps screen reader tests. Screenshots are Master's own and stay out of git: set GSCREEN_SAMPLES to the
-folder with IMG_5686.png / IMG_5687.png (project files: gscreen/samples) to run the image tests."""
+folder with IMG_5686.png, IMG_5687.png, night_200m.jpeg (project files: gscreen/samples) to run the image tests."""
 import os
 from pathlib import Path
 import unittest
@@ -11,6 +11,8 @@ SAMPLES = Path(os.environ.get("GSCREEN_SAMPLES", "/nonexistent"))
 EXPECT = {
     "IMG_5687.png": {"arrow": "straight", "then": "right", "route_dir": "up-right"},
     "IMG_5686.png": {"arrow": "straight", "then": "left", "route_dir": "up-left"},
+    # night mode, Vietnam, distance in the banner, car icon instead of the blue arrow, cyan route
+    "night_200m.jpeg": {"arrow": "straight", "then": "left", "route_dir": None},
 }
 
 
@@ -26,11 +28,14 @@ class Screenshots(unittest.TestCase):
             self.assertEqual(s.arrow, want["arrow"], name)
             self.assertEqual(s.then_arrow, want["then"], name)
             self.assertIsNotNone(s.puck, name)
-            pts = g.map_metres(s, 1170, 0.22)
+            width = Image.open(SAMPLES / name).size[0]
+            pts = g.map_metres(s, width, 0.22)
             self.assertGreaterEqual(len(pts), 10, name)
             far = pts[-1]
             self.assertGreater(far[1], 50, name)  # ahead of the rider
-            self.assertEqual(far[0] > 0, want["route_dir"] == "up-right", name)
+            if want["route_dir"]:
+                raw = g.map_metres(s, width, 0.22, align=False)[-1]
+                self.assertEqual(raw[0] > 0, want["route_dir"] == "up-right", name)
 
 
 class Text(unittest.TestCase):
@@ -39,6 +44,8 @@ class Text(unittest.TestCase):
         self.assertEqual((b.dist_m, b.road), (None, "ул. Кольская"))
         b = g.parse_banner(["200 m", "Rẽ phải vào Nguyễn Huệ"])
         self.assertEqual((b.dist_m, b.road), (200, "Nguyễn Huệ"))
+        b = g.parse_banner(["200m", "Đi thẳng"])
+        self.assertEqual((b.dist_m, b.road), (200, ""))
         b = g.parse_banner(["1,2 km", "Điện Biên Phủ"])
         self.assertEqual((b.dist_m, b.road), (1200, "Điện Biên Phủ"))
 
@@ -49,6 +56,8 @@ class Text(unittest.TestCase):
         self.assertEqual((f.eta_min, f.remain_m), (2, 800))
         f = g.parse_footer(["1 giờ 5 phút", "42 km · 15:30"])
         self.assertEqual((f.eta_min, f.remain_m), (65, 42000))
+        f = g.parse_footer(["1 giờ 3", "27 km · 19:25"])
+        self.assertEqual((f.eta_min, f.remain_m, f.arrive_clock), (63, 27000, "19:25"))
 
     def test_arrow_shapes(self):
         import numpy as np

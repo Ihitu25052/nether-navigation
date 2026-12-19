@@ -11,6 +11,7 @@ Calibrated on two screenshots from an iPhone with a 1170x2532 screen; other size
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
+import math
 import re
 
 import numpy as np
@@ -54,9 +55,12 @@ def teal_mask(a):
     return (r < 40) & (g > 60) & (g < 125) & (b > 60) & (b < 130) & (abs(g - b) < 15)
 
 
-def violet_mask(a):
+def route_mask(a):
+    """Route line: violet in day mode, cyan in night mode."""
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    return (b > 200) & (r < 130) & (g < 70) & (b - r > 120)
+    violet = (b > 200) & (r < 130) & (g < 70) & (b - r > 120)
+    cyan = (r < 90) & (g > 190) & (b > 210)
+    return violet | cyan
 
 
 def puck_mask(a):
@@ -107,7 +111,22 @@ def glyph(a, box: Box, x_from: float, x_to: float) -> np.ndarray | None:
     ys, xs = np.where(sub)
     if len(xs) < 30:
         return None
-    return sub[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    sub = sub[ys.min():ys.max() + 1]
+    # the arrow is the top block of rows; the distance ("200m") may sit under it after a clear gap.
+    # Google's straight arrow has a dashed stem: gaps between dashes are shorter than gap_px.
+    gap_px = round(18 * a.shape[1] / REF_W)
+    rows = sub.any(1)
+    end, blank = 0, 0
+    for y, on in enumerate(rows):
+        if on:
+            end, blank = y, 0
+        else:
+            blank += 1
+            if blank >= gap_px:
+                break
+    sub = sub[:end + 1]
+    ys, xs = np.where(sub)
+    return sub[:, xs.min():xs.max() + 1]
 
 
 def classify_arrow(m: np.ndarray | None) -> str | None:
@@ -161,22 +180,28 @@ def chip_icon(a, chip: Box) -> np.ndarray | None:
     return m[ys.min():ys.max() + 1, :] if len(ys) else None
 
 
-def find_puck(a, top: int) -> tuple[float, float] | None:
+PUCK_AT = (0.5, 0.772)  # where Google keeps the position marker during navigation (fraction of width, height)
+
+
+def find_puck(a, top: int) -> tuple[float, float]:
+    """The blue arrow in day mode; else (night mode draws a car) the fixed spot Google keeps it at."""
+    H, W = a.shape[:2]
     m = puck_mask(a)
     m[:top] = False
     ys, xs = np.nonzero(m)
-    if len(xs) < 200:
-        return None
-    return float(xs.mean()), float(ys.mean())
+    if len(xs) >= 200 * (W / REF_W) ** 2:
+        return float(xs.mean()), float(ys.mean())
+    return W * PUCK_AT[0], H * PUCK_AT[1]
 
 
-def route_points(a, puck, top: int, bottom: int, cell: int = 30, max_pts: int = 30) -> list[tuple[int, int]]:
+def route_points(a, puck, top: int, bottom: int, cell: int | None = None, max_pts: int = 30) -> list[tuple[int, int]]:
     """Violet route pixels -> one point per grid cell -> ordered by walking from the puck to the nearest cell."""
-    m = violet_mask(a)
+    cell = cell or round(30 * a.shape[1] / REF_W)
+    m = route_mask(a)
     m[:top] = False
     m[bottom:] = False
     ys, xs = np.nonzero(m)
-    if len(xs) < 100 or puck is None:
+    if len(xs) < 100 * (a.shape[1] / REF_W) ** 2 or puck is None:
         return []
     cells: dict[tuple[int, int], list] = {}
     for x, y in zip(xs[::3], ys[::3]):
@@ -187,7 +212,7 @@ def route_points(a, puck, top: int, bottom: int, cell: int = 30, max_pts: int = 
     while left:
         i = min(range(len(left)), key=lambda k: (left[k][0] - cur[0]) ** 2 + (left[k][1] - cur[1]) ** 2)
         d2 = (left[i][0] - cur[0]) ** 2 + (left[i][1] - cur[1]) ** 2
-        if order and d2 > (4 * cell) ** 2:
+        if d2 > (4 * cell) ** 2 and (order or d2 > (14 * cell) ** 2):
             break  # a gap: another line (alternative route) starts here
         order.append(left.pop(i))
         cur = order[-1]
@@ -211,21 +236,32 @@ def read(img) -> Screen:
     return s
 
 
-def map_metres(s: Screen, width_px: int, m_per_px: float) -> list[tuple[int, int]]:
-    """Route pixels -> contract metres (x right, y forward) around the puck. Google's view is heading-up already.
+def map_metres(s: Screen, width_px: int, m_per_px: float, align: bool = True) -> list[tuple[int, int]]:
+    """Route pixels -> contract metres (x right, y forward) around the puck.
+
+    Google's view is heading-up, but its camera lags on bends and at the start (the night sample points the car
+    to the right), so with align the picture is turned until the first ~40 m of route point straight up.
     m_per_px depends on Google's zoom, which the screen does not state: an estimate (see README)."""
-    if not s.puck:
+    if not s.puck or not s.route_px:
         return []
     k = m_per_px * REF_W / width_px
-    return [(round((x - s.puck[0]) * k), round((s.puck[1] - y) * k)) for x, y in s.route_px]
+    pts = [((x - s.puck[0]) * k, (s.puck[1] - y) * k) for x, y in s.route_px]
+    if align:
+        ref = next((p for p in pts if math.hypot(*p) >= 40), pts[-1])
+        ang = math.atan2(ref[0], ref[1])  # clockwise from up
+        c, sn = math.cos(ang), math.sin(ang)
+        pts = [(x * c - y * sn, x * sn + y * c) for x, y in pts]
+    return [(round(x), round(y)) for x, y in pts]
 
 
 # ---- text from Vision OCR ---------------------------------------------------------------------------------------
 
 _DIST = re.compile(r"(\d+(?:[.,]\d+)?)\s*(km|m)\b", re.I)
 _TOWARD = re.compile(r"^(?:về phía|hướng về|toward|towards)\s+(.+)$", re.I)
+_VERB = re.compile(r"^(?:đi thẳng|đi tiếp|tiếp tục|rẽ|quay đầu|chếch|giữ|nhập|đi theo|đến|head|continue|turn|keep|"
+                   r"make|merge|take|slight|go straight|arrive)", re.I)
 _MIN = re.compile(r"(\d+)\s*(?:phút|min)", re.I)
-_HOURS = re.compile(r"(\d+)\s*(?:giờ|h|hr)\b", re.I)
+_HOURS = re.compile(r"(\d+)\s*(?:giờ|h|hr)\b(?:\s*(\d+)\b(?!\s*(?:km|m)\b))?", re.I)
 _CLOCK = re.compile(r"\b(\d{1,2}):(\d{2})\b")
 
 
@@ -259,7 +295,7 @@ def parse_banner(lines: list[str]) -> Banner:
     text = " ".join(rest)
     from guidance import road_from  # same rules as MapKit instructions
     m = _TOWARD.match(text)
-    road = m.group(1).strip() if m else (road_from(text) or text)
+    road = m.group(1).strip() if m else (road_from(text) or ("" if _VERB.match(text) else text))
     return Banner(dist, road, text)
 
 
@@ -275,5 +311,7 @@ def parse_footer(lines: list[str]) -> Footer:
     mins = _MIN.search(text)
     hours = _HOURS.search(text)
     eta = (int(hours.group(1)) * 60 if hours else 0) + (int(mins.group(1)) if mins else 0)
+    if hours and not mins and hours.group(2):  # "1 giờ 3" (Google cuts "phút" when the line is full)
+        eta += int(hours.group(2))
     clock = _CLOCK.search(text)
     return Footer(eta if (mins or hours) else None, metres(text), clock.group(0) if clock else None)
