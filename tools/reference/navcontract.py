@@ -13,6 +13,10 @@ MANEUVER, MAP_SEG, ALERT, STATUS, SETTINGS, QUERY, ACK = 0x01, 0x02, 0x03, 0x04,
 ROADS = 0x07          # v0.1: other roads for the mini map, MAP_SEG layout, PEN_UP between lines
 PEN_UP = (-32768, -32768)
 MAX_ROAD_POINTS = 240 # watch buffer, separators included
+OSM_BASE = 0x08       # v0.2: OpenStreetMap roads in an anchor frame, sent once per anchor; PEN_UP between lines
+VIEW = 0x09           # v0.2: anchor -> view transform for the OSM roads, with every map
+MAX_OSM_POINTS = 1500 # watch buffer, separators included
+OSM_PER_MSG = 30      # (128 - 4 header - 4 base header) / 4
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
          "sharp_right": 6, "uturn": 7, "roundabout": 8, "arrive": 9}
 ALERTS = {"pre_turn": 1, "turn_now": 2, "reroute": 3, "arrive": 4, "gps_lost": 5}
@@ -83,6 +87,29 @@ class Encoder:
             body += b"".join(struct.pack("<hh", x, y) for x, y in chunk)
             out.append(self._msg(ROADS, body))
         return out
+
+    def osm_base(self, anchor: int, lines: list[list[tuple[int, int]]]) -> list[bytes]:
+        """body: anchor u8, part u8, parts u8, n u8, n x (i16 x, i16 y) metres east/north of the anchor.
+        The watch keeps the base once every part of it has come, in order."""
+        pts: list[tuple[int, int]] = []
+        for ln in lines:
+            ln = [(max(-32767, min(32767, int(x))), max(-32767, min(32767, int(y)))) for x, y in ln]
+            if len(ln) < 2 or len(pts) + len(ln) + (1 if pts else 0) > MAX_OSM_POINTS:
+                continue
+            if pts:
+                pts.append(PEN_UP)
+            pts += ln
+        chunks = [pts[i:i + OSM_PER_MSG] for i in range(0, len(pts), OSM_PER_MSG)] or [[]]
+        if len(chunks) > 255:
+            raise ValueError("base too big")
+        return [self._msg(OSM_BASE, struct.pack("<BBBB", anchor, part, len(chunks), len(c))
+                          + b"".join(struct.pack("<hh", x, y) for x, y in c))
+                for part, c in enumerate(chunks)]
+
+    def view(self, anchor: int, show: bool, a: int = 0, b: int = 0, ux: int = 0, uy: int = 0) -> bytes:
+        """body: anchor u8, show u8, a i16, b i16, ux i16, uy i16: view = ((a x - b y) / 4096 + ux,
+        (b x + a y) / 4096 + uy) in the map's metres; show 0 hides the OSM roads."""
+        return self._msg(VIEW, struct.pack("<BBhhhh", anchor, int(show), a, b, ux, uy))
 
     def alert(self, pattern: str) -> bytes:
         return self._msg(ALERT, bytes([ALERTS[pattern]]))

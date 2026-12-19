@@ -6,6 +6,8 @@ import Foundation
 
 public enum MsgType: UInt8 {
     case maneuver = 0x01, mapSeg = 0x02, alert = 0x03, status = 0x04, settings = 0x05, query = 0x06, roads = 0x07
+    /// v0.2: OpenStreetMap roads in an anchor frame (once per anchor) and the anchor -> map transform.
+    case osmBase = 0x08, view = 0x09
     case ack = 0x81
 }
 
@@ -88,6 +90,10 @@ public enum Contract {
     public static let maxPoints = 64
     /// Watch buffer for other roads (ROADS, v0.1), separators included.
     public static let maxRoadPoints = 240
+    /// Watch buffer for the OSM base (v0.2), separators included.
+    public static let maxOsmPoints = 1500
+    /// (128 - 4 header - 4 base header) / 4
+    public static let osmPerMsg = 30
     /// Between two road lines.
     public static let penUp: (Int16, Int16) = (-32768, -32768)
 
@@ -161,6 +167,40 @@ public struct Encoder: Sendable {
             out.append(try msg(.mapSeg, p))
         }
         return out
+    }
+
+    /// OSM roads in metres east/north of the anchor; body anchor u8, part u8, parts u8, n u8, points.
+    public mutating func osmBase(anchor: UInt8, _ lines: [[(Int, Int)]]) throws -> [Data] {
+        var pts: [(Int16, Int16)] = []
+        for line in lines {
+            let ln = line.map { (Int16(clamping: Swift.max(-32767, $0.0)), Int16(clamping: Swift.max(-32767, $0.1))) }
+            if ln.count < 2 || pts.count + ln.count + (pts.isEmpty ? 0 : 1) > Contract.maxOsmPoints { continue }
+            if !pts.isEmpty { pts.append(Contract.penUp) }
+            pts += ln
+        }
+        var chunks = stride(from: 0, to: pts.count, by: Contract.osmPerMsg).map {
+            Array(pts[$0..<Swift.min($0 + Contract.osmPerMsg, pts.count)])
+        }
+        if chunks.isEmpty { chunks = [[]] }
+        guard chunks.count <= 255 else { throw ContractError.tooLong(chunks.count) }
+        var out: [Data] = []
+        for (part, chunk) in chunks.enumerated() {
+            var p: [UInt8] = [anchor, UInt8(part), UInt8(chunks.count), UInt8(chunk.count)]
+            for (x, y) in chunk {
+                p.le16(UInt16(bitPattern: x))
+                p.le16(UInt16(bitPattern: y))
+            }
+            out.append(try msg(.osmBase, p))
+        }
+        return out
+    }
+
+    /// Anchor -> map metres for the OSM roads: ((a x - b y) / 4096 + ux, (b x + a y) / 4096 + uy); show false hides them.
+    public mutating func view(anchor: UInt8, show: Bool, a: Int16 = 0, b: Int16 = 0, ux: Int16 = 0,
+                              uy: Int16 = 0) throws -> Data {
+        var p: [UInt8] = [anchor, show ? 1 : 0]
+        for v in [a, b, ux, uy] { p.le16(UInt16(bitPattern: v)) }
+        return try msg(.view, p)
     }
 
     /// Other roads (metres, the route's frame), drawn faintly under it; pen-up between lines. Empty clears them.

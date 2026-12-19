@@ -165,6 +165,15 @@ struct SettingsView: View {
                          ? "Google Maps tự tìm đường (có chế độ xe máy). App đọc băng chỉ dẫn, số mét và đường đi trên màn hình qua tính năng phát màn hình của iOS; ảnh không được lưu hay gửi đi đâu. iOS hiện chấm đỏ khi đang phát."
                          : "Apple Maps tìm đường ngay trong app, miễn phí.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if model.usesGoogleScreen {
+                        Toggle("Bản đồ chi tiết (OpenStreetMap)", isOn: $model.osmRoads)
+                        if model.osmRoads {
+                            Text("Tải các đường quanh vị trí từ OpenStreetMap (miễn phí, cần mạng, khoảng 1 km một lần) rồi khớp với bản đồ Google để đồng hồ có cả ngõ nhỏ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Đường đã tải", value: "\(model.osmWays)")
+                            if let f = model.osmFit { LabeledContent("Khớp với Google", value: f) }
+                        }
+                    }
                 }
                 Section("Dẫn đường") {
                     Picker("Phương tiện (Apple Maps)", selection: $model.modeRaw) {

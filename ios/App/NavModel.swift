@@ -15,6 +15,10 @@ import UIKit
     @AppStorage("nowM") var nowM = 30
     /// "apple": Apple Maps route in this app; "google": read Google Maps' screen (broadcast extension).
     @AppStorage("source") var source = "apple" { didSet { sourceChanged() } }
+    /// Google-screen source: lay OpenStreetMap roads (downloaded around the phone) under Google's.
+    @AppStorage("osmRoads") var osmRoads = true {
+        didSet { if !osmRoads { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil } }
+    }
 
     @Published var destinationText = ""
     @Published private(set) var destination: MKMapItem?
@@ -33,6 +37,11 @@ import UIKit
     /// Google-screen source: time of the last report, and Google's next-next turn ("Sau đó").
     @Published private(set) var lastScreen: Date?
     @Published private(set) var thenKind: ManeuverKind?
+    /// OSM layer: downloaded ways, and how well the last screen frame fitted them.
+    @Published private(set) var osmWays = 0
+    @Published private(set) var osmFit: String?
+    private var osmFetching = false
+    private var osmFailedAt = Date.distantPast
 
     let watch = WatchLink()
     var mode: MapKitProvider.Mode { MapKitProvider.Mode(rawValue: modeRaw) ?? .motorbike }
@@ -99,6 +108,9 @@ import UIKit
         screenGuidance.alerter.nowM = nowM
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
+        if let f = screenGuidance.fit {
+            osmFit = f.ok ? "khớp \(Int(f.share * 100))% · lệch \(String(format: "%.1f", f.rms)) m" : "chưa khớp"
+        }
         guard !msgs.isEmpty else { return }
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
@@ -178,7 +190,9 @@ import UIKit
     func stop() {
         running = false
         if usesGoogleScreen { screenPaused = true }
+        let layer = screenGuidance.layer // keep the downloaded roads
         screenGuidance = ScreenGuidance()
+        screenGuidance.layer = layer
         demoTask?.cancel()
         demo = false
         watchdog?.invalidate()
@@ -221,6 +235,11 @@ import UIKit
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         location = loc
+        if usesGoogleScreen, osmRoads, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
+            screenGuidance.setRider(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
+                                    course: loc.course >= 0 && loc.speed > 1.5 ? loc.course : nil)
+            fetchOsmIfNeeded(loc.coordinate)
+        }
         guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
         feed(Fix(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, accuracy: loc.horizontalAccuracy,
                  speed: loc.speed >= 0 ? loc.speed : nil))
@@ -248,6 +267,35 @@ import UIKit
             lastReroute = Date()
             Task {
                 try? await route(from: CLLocationCoordinate2D(latitude: fix.lat, longitude: fix.lon), to: dest)
+            }
+        }
+    }
+
+    /// Roads around the phone from OpenStreetMap (Overpass API, free): once per ~600 m, retried after 30 s.
+    private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
+        guard !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
+              screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude) else { return }
+        osmFetching = true
+        Task {
+            defer { osmFetching = false }
+            do {
+                var req = URLRequest(url: URL(string: "https://overpass-api.de/api/interpreter")!)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 30
+                req.setValue("NetherNav/0.4 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
+                let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
+                var form = URLComponents()
+                form.queryItems = [URLQueryItem(name: "data", value: q)]
+                req.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
+                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                let ways = try Osm.parseOverpass(data)
+                screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
+                osmWays = ways.count
+            } catch {
+                osmFailedAt = Date()
+                osmFit = "không tải được bản đồ OSM"
             }
         }
     }

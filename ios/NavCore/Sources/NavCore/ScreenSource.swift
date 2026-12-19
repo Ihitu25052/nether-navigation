@@ -64,6 +64,45 @@ public struct ScreenGuidance: Sendable {
     var step = 0
     var n = 0
     var maps = 0
+    /// OpenStreetMap roads (the app downloads them, see Osm.Layer.needsFetch).
+    public var layer = Osm.Layer()
+    public private(set) var rider: (lat: Double, lon: Double, course: Double)?
+    var baseAt = Int.min / 2
+    public private(set) var fit: Osm.Fit?
+    /// Frames (30 s at 2 fps): the base again, in case the watch lost a part or restarted.
+    public static let baseEvery = 60
+
+    /// The phone's GPS fix; course nil when standing (the last one is kept).
+    public mutating func setRider(lat: Double, lon: Double, course: Double?) {
+        rider = (lat, lon, course ?? rider?.course ?? 0)
+    }
+
+    /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
+    mutating func osmMessages(_ r: ScreenReading, width: Int) throws -> ([Data], Bool) {
+        guard let rider, !layer.ways.isEmpty, r.puck != nil else { return ([], false) }
+        var out: [Data] = []
+        if layer.reanchor(lat: rider.lat, lon: rider.lon) || n - baseAt >= Self.baseEvery {
+            out += try enc.osmBase(anchor: layer.anchorId, layer.base)
+            baseAt = n
+        }
+        guard let grid = layer.grid, let anchor = layer.anchor else { return (out, false) }
+        let samples = Osm.screenSamples(r, width: width, metresPerPx: metresPerPx)
+        var f = layer.last.map { Osm.fit(samples, grid, start: $0) }
+        if f == nil || !f!.ok {
+            let p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
+            f = Osm.fitBest(samples, grid, start: Osm.guess(rider: p, courseDeg: rider.course, s: layer.last?.s ?? 1))
+        }
+        fit = f
+        guard let f, f.ok else {
+            layer.last = nil
+            out.append(try enc.view(anchor: layer.anchorId, show: false))
+            return (out, false)
+        }
+        layer.last = f.sim
+        let v = Osm.view(f.sim, alignAngle: Osm.alignAngle(r, width: width, metresPerPx: metresPerPx))
+        out.append(try enc.view(anchor: layer.anchorId, show: true, a: v.0, b: v.1, ux: v.2, uy: v.3))
+        return (out, true)
+    }
 
     public init(encoder: Encoder = Encoder(), preM: Int = 200, nowM: Int = 30) {
         enc = encoder
@@ -108,10 +147,16 @@ public struct ScreenGuidance: Sendable {
             }
             let pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx)
             if pts.count >= 2 {
+                let (osmMsgs, shown) = try osmMessages(reading, width: rep.width)
+                out += osmMsgs // VIEW before the map: the map's last part redraws with it
                 out += try enc.mapSegments(pts, scale: Self.mapScale)
                 maps += 1
                 if maps % Self.roadsEvery == 1 {
-                    let roads = GScreen.roadMetres(reading, width: rep.width, metresPerPx: metresPerPx)
+                    var src = reading
+                    if shown, let grid = layer.grid, let sim = layer.last { // only Google's roads that OSM lacks
+                        src.roads = Osm.extras(reading, width: rep.width, metresPerPx: metresPerPx, grid: grid, sim: sim)
+                    }
+                    let roads = GScreen.roadMetres(src, width: rep.width, metresPerPx: metresPerPx)
                     out += try enc.roads(roads, scale: Self.mapScale)
                 }
             }

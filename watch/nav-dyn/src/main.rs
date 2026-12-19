@@ -1,4 +1,5 @@
-//! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds faint other roads on the mini map).
+//! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds other roads on the mini map, v0.2 the
+//! OpenStreetMap layer: roads sent once in an anchor frame, moved on the watch by a VIEW transform).
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -22,11 +23,14 @@ mod device {
     const RED: u16 = 0xf800; // NO DATA banner
     const CYAN: u16 = 0x07ff; // route line on the mini map
     const ROAD: u16 = 0x6390; // other roads, blue-grey (100,112,132) under the route
+    const OSM_ROAD: u16 = 0x52ef; // OpenStreetMap roads (80,92,120): a little darker than Google's
 
     pub const STALE_MS: u32 = 5000;
     const MAX_POINTS: usize = 64;
     const MAX_ROAD_POINTS: usize = 240;
     const PEN_UP: i16 = i16::MIN; // (PEN_UP, PEN_UP) between two road lines
+    const MAX_OSM: usize = 1500; // OSM base, separators included (6 KB: a static, off the 8 KiB stack)
+    static mut OSM: [(i16, i16); MAX_OSM] = [(0, 0); MAX_OSM];
     const ROADS_MS: u32 = 6000;  // roads older than this are not drawn (the phone sends them every second)
     const MAP_CX: i32 = 233;
     const MAP_CY: i32 = 233;
@@ -43,6 +47,8 @@ mod device {
     const T_SETTINGS: u8 = 0x05;
     const T_QUERY: u8 = 0x06;
     const T_ROADS: u8 = 0x07; // contract v0.1
+    const T_OSM_BASE: u8 = 0x08; // contract v0.2
+    const T_VIEW: u8 = 0x09; // contract v0.2
     const T_ACK: u8 = 0x81;
 
     const LABELS: [&str; 10] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
@@ -88,6 +94,13 @@ mod device {
         roads_building: usize,
         roads_ready: bool,
         roads_ms: u32,
+        osm: &'static mut [(i16, i16); MAX_OSM],
+        nosm: usize,
+        osm_anchor: u8,   // the base being received or kept
+        osm_part: usize,  // next part expected
+        osm_ready: bool,
+        view: (u8, bool, i32, i32, i32, i32), // anchor, show, a, b, ux, uy (anchor -> metres: a, b in 1/4096)
+        view_ms: u32,
         scale_m: u16,
         vibrate_on: bool,
         stale: bool,
@@ -195,6 +208,14 @@ mod device {
         fn segment(&self, api: &Api, a: (i16, i16), b: (i16, i16), half: i32, c: u16) {
             let (x0, y0) = self.map_xy(a);
             let (x1, y1) = self.map_xy(b);
+            self.segment_px(api, (x0, y0), (x1, y1), half, c);
+        }
+
+        fn segment_px(&self, api: &Api, (x0, y0): (i32, i32), (x1, y1): (i32, i32), half: i32, c: u16) {
+            // both ends past the same side of the round map: nothing to draw
+            const R: i32 = 206;
+            if (x0 < MAP_CX - R && x1 < MAP_CX - R) || (x0 > MAP_CX + R && x1 > MAP_CX + R)
+                || (y0 < MAP_CY - R && y1 < MAP_CY - R) || (y0 > MAP_CY + R && y1 > MAP_CY + R) { return; }
             let steps = ((x1 - x0).abs().max((y1 - y0).abs()) / 3 + 1).min(400);
             let side = (2 * half + 1) as u16;
             for k in 0..=steps {
@@ -205,9 +226,30 @@ mod device {
             }
         }
 
+        /// An OSM base point on the screen, through the VIEW transform.
+        fn osm_xy(&self, p: (i16, i16)) -> (i32, i32) {
+            let (_, _, a, b, ux, uy) = self.view;
+            let (x, y) = (p.0 as i32, p.1 as i32);
+            let mx = ((a * x - b * y) >> 12) + ux;
+            let my = ((b * x + a * y) >> 12) + uy;
+            let s = self.scale_m.max(1) as i32;
+            (ME_X + mx * MAP_PX / s, ME_Y - my * MAP_PX / s)
+        }
+
         fn draw_map(&self, api: &Api) {
             let c = if self.stale { GREY } else { CYAN };
-            if self.roads_ready && !self.stale && api.now().wrapping_sub(self.roads_ms) < ROADS_MS {
+            let fresh = |t: u32| api.now().wrapping_sub(t) < ROADS_MS;
+            if self.osm_ready && self.view.1 && self.view.0 == self.osm_anchor && !self.stale && fresh(self.view_ms) {
+                let mut prev: Option<(i32, i32)> = None;
+                for i in 0..self.nosm {
+                    let p = self.osm[i];
+                    if p.0 == PEN_UP { prev = None; continue; }
+                    let q = self.osm_xy(p);
+                    if let Some(o) = prev { self.segment_px(api, o, q, 1, OSM_ROAD); }
+                    prev = Some(q);
+                }
+            }
+            if self.roads_ready && !self.stale && fresh(self.roads_ms) {
                 for i in 1..self.nroads {
                     let (a, b) = (self.roads[i - 1], self.roads[i]);
                     if a.0 == PEN_UP || b.0 == PEN_UP { continue; }
@@ -328,6 +370,28 @@ mod device {
                     }
                     false
                 }
+                T_OSM_BASE if body.len() >= 4 => {
+                    let (anchor, part, parts) = (body[0], body[1] as usize, body[2] as usize);
+                    let n = (body[3] as usize).min((body.len() - 4) / 4);
+                    if part == 0 { self.osm_anchor = anchor; self.nosm = 0; self.osm_part = 0; self.osm_ready = false; }
+                    if anchor != self.osm_anchor || part != self.osm_part { return false; } // lost a part: next base
+                    for i in 0..n {
+                        if self.nosm < MAX_OSM {
+                            let o = 4 + i * 4;
+                            self.osm[self.nosm] = (le16(body, o) as i16, le16(body, o + 2) as i16);
+                            self.nosm += 1;
+                        }
+                    }
+                    self.osm_part += 1;
+                    if parts > 0 && self.osm_part == parts { self.osm_ready = true; }
+                    false
+                }
+                T_VIEW if body.len() >= 10 => {
+                    self.view = (body[0], body[1] != 0, le16(body, 2) as i16 as i32, le16(body, 4) as i16 as i32,
+                                 le16(body, 6) as i16 as i32, le16(body, 8) as i16 as i32);
+                    self.view_ms = api.now();
+                    false // the map that follows redraws
+                }
                 T_ALERT if !body.is_empty() => { self.alert(api, body[0]); false }
                 T_STATUS if body.len() >= 7 => {
                     self.state = body[0]; self.eta_min = le16(body, 1); self.remain_m = le32(body, 3);
@@ -370,6 +434,8 @@ mod device {
             have_maneuver: false, kind: 0, exit: 0, dist: 0, road: [0; 26], road_len: 0, state: 0,
             eta_min: 0, remain_m: 0, points: [(0, 0); MAX_POINTS], npoints: 0, building: 0, map_ready: false,
             roads: [(0, 0); MAX_ROAD_POINTS], nroads: 0, roads_building: 0, roads_ready: false, roads_ms: 0,
+            osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_part: 0, osm_ready: false,
+            view: (0, false, 4096, 0, 0, 0), view_ms: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), map_view: false,
             played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0,
         };
