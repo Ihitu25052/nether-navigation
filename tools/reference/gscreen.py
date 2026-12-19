@@ -14,7 +14,10 @@ from dataclasses import dataclass, field
 import math
 import re
 
-import numpy as np
+try:  # pixel functions only; the text parsers and map maths work without numpy (virtual lab)
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
 
 REF_W = 1170
 
