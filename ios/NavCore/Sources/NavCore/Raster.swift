@@ -7,6 +7,7 @@ public enum Raster {
     static let me = (x: 233, y: 300)
     static let circle = (x: 233, y: 233, r: 205)
     static let sub = 3, routeMin = 2, roadMin = 2, otherMin = 5, bgDiff = 36, haloPx = 30
+    static let fillMax = 150, fillMin = 180
     public static let maxBytes = 6000
     static let blanks: [(Double, Double, Double, Double)] = [(0.80, 0.42, 1.00, 0.745), (0.62, 0.755, 1.00, 0.845),
                                                              (0.00, 0.755, 0.20, 0.86)]
@@ -44,7 +45,11 @@ public enum Raster {
             let c = img.rgb(x, y)
             if GScreen.route(c) { return 3 }
             if GScreen.road(c, day: day) { return 2 }
-            return abs(c.0 - bg.0) + abs(c.1 - bg.1) + abs(c.2 - bg.2) > bgDiff ? 1 : 0
+            // "other" = filled areas only, not labels (raster.py classes)
+            guard abs(c.0 - bg.0) + abs(c.1 - bg.1) + abs(c.2 - bg.2) > bgDiff else { return 0 }
+            let lum = c.0 + c.1 + c.2, blum = bg.0 + bg.1 + bg.2
+            let fill = day ? lum < blum && min(c.0, c.1, c.2) >= fillMin : lum > blum && max(c.0, c.1, c.2) <= fillMax
+            return fill ? 1 : 0
         }
         let k = Int(Double(W) * 1024 / (Double(fitPx) * zoom) + 0.5)
         let px = Int(puck.x * 1024 + 0.5), py = Int(puck.y * 1024 + 0.5)

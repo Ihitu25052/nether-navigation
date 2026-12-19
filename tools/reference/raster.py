@@ -26,6 +26,8 @@ ROUTE_MIN = 2       # of SUB*SUB samples: a cell is route with this many route s
 ROAD_MIN = 2        # road with this many road samples (Google's roads are about one cell wide),
 OTHER_MIN = 5       # other with this many non-background samples
 BG_DIFF = 36        # |dr|+|dg|+|db| from the background colour that counts as "other"
+FILL_MAX = 150      # night: brightest channel of a fill (labels are lighter)
+FILL_MIN = 180      # day: darkest channel of a fill (labels are darker)
 HALO_PX = 30        # watch pixels around the rider: Google's blue marker halo is a grey disk, not a road
 MAX_BYTES = 6000    # the watch keeps this much (a frame that codes longer is not sent)
 # Google's buttons over the map (fractions of width, height): compass/search/mute/routes, report, speed
@@ -47,7 +49,14 @@ def classes(a, top: int, bottom: int, day: bool) -> np.ndarray:
     br, bgc, bb = background(a, top, bottom)
     diff = np.abs(a[..., 0].astype(np.int32) - br) + np.abs(a[..., 1].astype(np.int32) - bgc) \
         + np.abs(a[..., 2].astype(np.int32) - bb)
-    c = np.where(diff > BG_DIFF, 1, 0).astype(np.uint8)
+    # "other" = filled areas (buildings, parks) only, not street names or place labels: at night a fill is a bit
+    # lighter than the ground and still dark (labels are white with a dark outline, name bubbles bright blue); by
+    # day a fill is a bit darker than the ground and still light (labels are dark grey)
+    r, gg, b = (a[..., k].astype(np.int32) for k in range(3))
+    hi, lo = np.maximum(np.maximum(r, gg), b), np.minimum(np.minimum(r, gg), b)
+    lum, blum = r + gg + b, br + bgc + bb
+    fill = ((lum > blum) & (hi <= FILL_MAX)) if not day else ((lum < blum) & (lo >= FILL_MIN))
+    c = np.where((diff > BG_DIFF) & fill, 1, 0).astype(np.uint8)
     c[g.road_mask(a, day)] = 2
     c[g.route_mask(a)] = 3
     c[:top] = 0
