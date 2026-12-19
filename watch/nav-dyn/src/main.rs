@@ -1,5 +1,5 @@
 //! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds other roads on the mini map, v0.2 the
-//! OpenStreetMap layer, v0.3 two extra views: distance rings and a nearest-road radar).
+//! OpenStreetMap layer, v0.3 Google's shrunk map (SCREEN), turn beeps, buzzing until the turn (paused when standing).
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -42,6 +42,18 @@ mod device {
     const PEN_UP: i16 = i16::MIN; // (PEN_UP, PEN_UP) between two road lines
     const MAX_OSM: usize = 1500; // OSM base, separators included (6 KB: a static, off the 8 KiB stack)
     static mut OSM: [(i16, i16); MAX_OSM] = [(0, 0); MAX_OSM];
+    // Google's shrunk map (SCREEN, contract v0.3): run-length coded cells; one being received, one shown
+    const MAX_SCREEN: usize = 6000;
+    const SCR_CELL: i32 = 3;
+    const SCR_GRID: i32 = 155;
+    static mut SCR_IN: [u8; MAX_SCREEN] = [0; MAX_SCREEN];
+    static mut SCR: [u8; MAX_SCREEN] = [0; MAX_SCREEN];
+    // classes 1 other, 2 road, 3 route (0 = background, black)
+    // Turn beep: 2 kHz at 16 kHz (8 samples a period), 90 ms, with a short fade at both ends. Filled at start; the
+    // loader reads PCM only from statics.
+    const TONE_SAMPLES: usize = 1440;
+    static mut TONE: [u8; TONE_SAMPLES * 2] = [0; TONE_SAMPLES * 2];
+    const SCR_COLOURS: [u16; 4] = [0x0000, 0x2124, 0x6390, 0x07ff];
     const ROADS_MS: u32 = 6000;  // roads older than this are not drawn (the phone sends them every second)
     const MAP_CX: i32 = 233;
     const MAP_CY: i32 = 233;
@@ -60,6 +72,7 @@ mod device {
     const T_ROADS: u8 = 0x07; // contract v0.1
     const T_OSM_BASE: u8 = 0x08; // contract v0.2
     const T_VIEW: u8 = 0x09; // contract v0.2
+    const T_SCREEN: u8 = 0x0A; // contract v0.3
     const T_ACK: u8 = 0x81;
 
     const LABELS: [&str; 10] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
@@ -72,7 +85,9 @@ mod device {
     const P_LONG: &[(u16, u32)] = &[(800, 400), (0, 0)];
     // At the turn (NOW alert, ~30 m): double pulses again and again until the turn is passed.
     const P_BUZZ: &[(u16, u32)] = &[(800, 150), (0, 120), (800, 150), (0, 350)];
-    const BUZZ_MAX_MS: u32 = 20000; // never longer than this
+    const BUZZ_MAX_MS: u32 = 20000; // standing still (red light before the turn): stop after this
+    const MOVING_MS: u32 = 6000;    // the distance shrank this recently: still riding, keep going
+    const BUZZ_CAP_MS: u32 = 90000; // never longer than this
     const BUZZ_STOP_M: u32 = 60;    // a turn this far away (the next one) ends it
 
     struct Line { buf: [u8; 40], len: usize }
@@ -115,6 +130,13 @@ mod device {
         osm_ready: bool,
         view: (u8, bool, i32, i32, i32, i32), // anchor, show, a, b, ux, uy (anchor -> metres: a, b in 1/4096)
         view_ms: u32,
+        scr_in: &'static mut [u8; MAX_SCREEN],
+        scr: &'static mut [u8; MAX_SCREEN],
+        scr_frame: u8,
+        scr_part: usize,
+        scr_in_len: usize,
+        scr_len: usize,
+        scr_ms: u32,
         scale_m: u16,
         vibrate_on: bool,
         stale: bool,
@@ -128,6 +150,10 @@ mod device {
         step: usize,
         step_end: u32,
         buzz_from: Option<u32>, // continuous vibration since (ms)
+        buzz_paused: bool,      // stood still too long: quiet until the distance shrinks again
+        moved_ms: u32,          // when the distance to the turn last shrank
+        sound_on: bool,
+        audio: i8, // 0 not opened, 1 open, -1 the loader cannot play sound (only vibration then)
     }
 
     fn le16(b: &[u8], i: usize) -> u16 { u16::from_le_bytes([b[i], b[i + 1]]) }
@@ -222,6 +248,16 @@ mod device {
         if m < 30 { 0xfa20 } else if m < 60 { 0xfd20 } else if m < 120 { 0xffe0 } else { 0x37ed }
     }
 
+    fn fill_tone() {
+        const WAVE: [i32; 8] = [0, 724, 1024, 724, 0, -724, -1024, -724]; // sin in 1/1024
+        let t = unsafe { &mut *&raw mut TONE };
+        for i in 0..TONE_SAMPLES {
+            let fade = (i.min(TONE_SAMPLES - 1 - i) as i32).min(160); // 10 ms in and out
+            let v = (WAVE[i % 8] * 22 * fade / 160) as i16; // about 2/3 of full scale
+            t[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
     fn banner(api: &Api) {
         api.rect(133, 36, 200, 40, RED);
         center(api, 48, "NO DATA", BLACK);
@@ -306,7 +342,30 @@ mod device {
             for i in 0..16i16 { api.rect(ME_X as i16 - i / 2, ME_Y as i16 - 8 + i, (i + 1) as u16, 1, WHITE); }
         }
 
+        fn screen_fresh(&self, api: &Api) -> bool {
+            self.scr_len > 0 && !self.stale && api.now().wrapping_sub(self.scr_ms) < ROADS_MS
+        }
+
+        /// Google's shrunk map: one rect per run of cells.
+        fn draw_screen(&self, api: &Api) {
+            let (mut x, mut y) = (0i32, 0i32);
+            for &b in &self.scr[..self.scr_len] {
+                let (v, n) = ((b >> 6) as usize, (b & 63) as i32 + 1);
+                if v != 0 && y < SCR_GRID {
+                    api.rect((x * SCR_CELL) as i16, (y * SCR_CELL) as i16, (n * SCR_CELL) as u16, SCR_CELL as u16,
+                             SCR_COLOURS[v]);
+                }
+                x += n;
+                if x >= SCR_GRID { x = 0; y += 1; }
+            }
+            self.rider(api);
+            api.rect(113, 88, 240, 32, BLACK);
+            api.rect(73, 374, 320, 26, BLACK);
+            self.header(api);
+        }
+
         fn draw_map(&self, api: &Api, rings: bool) {
+            if self.screen_fresh(api) { return self.draw_screen(api); }
             let c = if self.stale { GREY } else { CYAN };
             if rings { self.draw_rings(api); }
             self.segments(api, |a, b, layer| match layer {
@@ -424,7 +483,7 @@ mod device {
                 center(api, 272, "PHONE", WHITE);
             } else if self.mode == 3 && self.map_ready {
                 self.draw_radar(api);
-            } else if self.mode > 0 && self.map_ready {
+            } else if self.mode > 0 && (self.map_ready || self.screen_fresh(api)) {
                 self.draw_map(api, self.mode == 2);
             } else {
                 self.draw_turn(api);
@@ -433,14 +492,34 @@ mod device {
         }
 
         fn store(&self, api: &Api) {
-            let _ = api.save(&[b'N', 1, self.vibrate_on as u8]);
+            let _ = api.save(&[b'N', 2, self.vibrate_on as u8, self.sound_on as u8]);
+        }
+
+        fn duty(&self, d: u16) -> u16 { if self.vibrate_on { d } else { 0 } }
+
+        /// One beep from the watch's speaker (when sound is on and the loader can play it).
+        fn beep(&mut self, api: &Api) {
+            if !self.sound_on || self.audio < 0 { return; }
+            let tone: &'static [u8] = unsafe { &*&raw const TONE };
+            if self.audio == 0 {
+                if api.audio_open(16) != 0 { self.audio = -1; return; }
+                self.audio = 1;
+            }
+            if api.audio_write(tone) == -107 {
+                // closed by a pause (call, notification): open again once
+                if api.audio_open(16) != 0 { self.audio = -1; return; }
+                let _ = api.audio_write(tone);
+            }
         }
 
         fn alert(&mut self, api: &Api, pattern: u8) {
             let p = match pattern { 1 => P_PRE, 2 | 3 => P_BUZZ, _ => P_LONG };
-            if !self.vibrate_on { self.suppressed = self.suppressed.wrapping_add(1); return; }
+            if !self.vibrate_on && !self.sound_on { self.suppressed = self.suppressed.wrapping_add(1); return; }
             self.buzz_from = if p == P_BUZZ { Some(api.now()) } else { None };
-            let rc = api.vibrate(p[0].0, HZ);
+            self.buzz_paused = false;
+            self.moved_ms = api.now();
+            self.beep(api);
+            let rc = api.vibrate(self.duty(p[0].0), HZ);
             if rc == 0 {
                 self.played = self.played.wrapping_add(1);
                 self.pattern = p; self.step = 0; self.step_end = api.now().wrapping_add(p[0].1);
@@ -457,10 +536,21 @@ mod device {
             if (now.wrapping_sub(self.step_end) as i32) < 0 { return Some(self.step_end.wrapping_sub(now)); }
             self.step += 1;
             if self.step >= self.pattern.len() {
-                let buzzing = self.buzz_from.is_some_and(|t| now.wrapping_sub(t) < BUZZ_MAX_MS);
+                let moving = now.wrapping_sub(self.moved_ms) < MOVING_MS;
+                let buzzing = self.buzz_from.is_some_and(|t| {
+                    let age = now.wrapping_sub(t);
+                    age < BUZZ_CAP_MS && (age < BUZZ_MAX_MS || moving)
+                });
+                if !buzzing && self.pattern == P_BUZZ
+                    && self.buzz_from.is_some_and(|t| now.wrapping_sub(t) < BUZZ_CAP_MS) {
+                    // standing still: go quiet but keep the turn; moving again wakes it (T_MANEUVER)
+                    self.buzz_paused = true;
+                    self.pattern = &[]; let _ = api.vibrate(0, HZ); return None;
+                }
                 if buzzing && self.pattern == P_BUZZ {
                     self.step = 0;
-                    let _ = api.vibrate(P_BUZZ[0].0, HZ);
+                    self.beep(api);
+                    let _ = api.vibrate(self.duty(P_BUZZ[0].0), HZ);
                     self.step_end = now.wrapping_add(P_BUZZ[0].1);
                     return Some(P_BUZZ[0].1);
                 }
@@ -468,13 +558,13 @@ mod device {
                 self.pattern = &[]; let _ = api.vibrate(0, HZ); return None;
             }
             let (duty, ms) = self.pattern[self.step];
-            let _ = api.vibrate(duty, HZ);
+            let _ = api.vibrate(self.duty(duty), HZ);
             if ms == 0 { self.pattern = &[]; return None; }
             self.step_end = now.wrapping_add(ms);
             Some(ms)
         }
 
-        fn motor_off(&mut self, api: &Api) { self.buzz_from = None; self.pattern = &[]; let _ = api.vibrate(0, HZ); }
+        fn motor_off(&mut self, api: &Api) { self.buzz_from = None; self.buzz_paused = false; self.pattern = &[]; let _ = api.vibrate(0, HZ); }
 
         /// Applies one host message; true if the screen must be redrawn.
         fn apply(&mut self, api: &Api, m: &[u8]) -> bool {
@@ -483,8 +573,20 @@ mod device {
             match t {
                 T_MANEUVER if body.len() >= 11 => {
                     // the turn is behind us: a new kind of turn, or the next one far away
-                    if self.buzz_from.is_some() && (body[0].min(9) != self.kind || le32(body, 2) > BUZZ_STOP_M) {
+                    let d = le32(body, 2);
+                    if self.buzz_from.is_some() && (body[0].min(9) != self.kind || d > BUZZ_STOP_M) {
                         self.motor_off(api);
+                    } else if self.have_maneuver && d < self.dist {
+                        self.moved_ms = api.now();
+                        let alive = self.buzz_from.is_some_and(|t| api.now().wrapping_sub(t) < BUZZ_CAP_MS);
+                        if self.buzz_paused && alive {
+                            // riding again toward the turn: buzz again
+                            self.buzz_paused = false;
+                            self.beep(api);
+                            self.pattern = P_BUZZ; self.step = 0;
+                            self.step_end = api.now().wrapping_add(P_BUZZ[0].1);
+                            let _ = api.vibrate(self.duty(P_BUZZ[0].0), HZ);
+                        }
                     }
                     self.have_maneuver = true;
                     self.kind = body[0].min(9);
@@ -551,6 +653,23 @@ mod device {
                     if parts > 0 && self.osm_part == parts { self.osm_ready = true; }
                     false
                 }
+                T_SCREEN if body.len() >= 4 => {
+                    let (frame, part, parts) = (body[0], body[1] as usize, body[2] as usize);
+                    let n = (body[3] as usize).min(body.len() - 4);
+                    if part == 0 { self.scr_frame = frame; self.scr_part = 0; self.scr_in_len = 0; }
+                    if frame != self.scr_frame || part != self.scr_part { return false; } // lost a part: next picture
+                    if self.scr_in_len + n > MAX_SCREEN { self.scr_part = usize::MAX; return false; }
+                    self.scr_in[self.scr_in_len..self.scr_in_len + n].copy_from_slice(&body[4..4 + n]);
+                    self.scr_in_len += n;
+                    self.scr_part += 1;
+                    if parts > 0 && self.scr_part == parts {
+                        self.scr[..self.scr_in_len].copy_from_slice(&self.scr_in[..self.scr_in_len]);
+                        self.scr_len = self.scr_in_len;
+                        self.scr_ms = api.now();
+                        return self.mode > 0;
+                    }
+                    false
+                }
                 T_VIEW if body.len() >= 10 => {
                     self.view = (body[0], body[1] != 0, le16(body, 2) as i16 as i32, le16(body, 4) as i16 as i32,
                                  le16(body, 6) as i16 as i32, le16(body, 8) as i16 as i32);
@@ -564,9 +683,12 @@ mod device {
                 }
                 T_SETTINGS if !body.is_empty() => {
                     let on = body[0] != 0;
-                    if on != self.vibrate_on {
+                    // v0.3: byte 6 = sound (older phones send 6 bytes: sound stays as it was)
+                    let sound = if body.len() >= 7 { body[6] != 0 } else { self.sound_on };
+                    if on != self.vibrate_on || sound != self.sound_on {
                         self.vibrate_on = on;
-                        if !on { self.motor_off(api); }
+                        self.sound_on = sound;
+                        if !on && !sound { self.motor_off(api); }
                         self.store(api);
                     }
                     false
@@ -601,11 +723,16 @@ mod device {
             roads: [(0, 0); MAX_ROAD_POINTS], nroads: 0, roads_building: 0, roads_ready: false, roads_ms: 0,
             osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_part: 0, osm_ready: false,
             view: (0, false, 4096, 0, 0, 0), view_ms: 0,
+            scr_in: unsafe { &mut *&raw mut SCR_IN }, scr: unsafe { &mut *&raw mut SCR },
+            scr_frame: 0, scr_part: 0, scr_in_len: 0, scr_len: 0, scr_ms: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), mode: 0,
-            played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0, buzz_from: None,
+            played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0, buzz_from: None, buzz_paused: false, moved_ms: 0, sound_on: true, audio: 0,
         };
         let mut stored = [0u8; 8];
-        if api.load(&mut stored) >= 3 && stored[0] == b'N' && stored[1] == 1 { nav.vibrate_on = stored[2] != 0; }
+        let got = api.load(&mut stored);
+        if got >= 3 && stored[0] == b'N' && (stored[1] == 1 || stored[1] == 2) { nav.vibrate_on = stored[2] != 0; }
+        if got >= 4 && stored[0] == b'N' && stored[1] == 2 { nav.sound_on = stored[3] != 0; }
+        fill_tone();
         api.keep_screen_on(true);
         nav.draw(api);
         let mut buf = [0u8; MSG_MAX];

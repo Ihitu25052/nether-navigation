@@ -64,8 +64,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
             let foot = CGRect(x: 0.15, y: 0.02, width: 0.55, height: 0.12)
             footerLines = text(pb, foot)
         }
+        // Google's map shrunk for the watch: a few KB, used when the app's map style asks for it
+        let pic = r.banner != nil ? Raster.frame(img, reading: r) : nil
         let rep = ScreenReport(t: Date().timeIntervalSince1970, width: w, height: h, reading: r,
-                               bannerLines: bannerLines, footerLines: footerLines)
+                               bannerLines: bannerLines, footerLines: footerLines, raster: pic)
         if let data = try? JSONEncoder().encode(rep) {
             conn?.send(content: data, completion: .idempotent)
         }

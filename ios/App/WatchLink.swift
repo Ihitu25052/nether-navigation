@@ -110,10 +110,14 @@ import WatchWire
 
     func send(_ msgs: [Data]) {
         guard state == .ready, installing == nil, !msgs.isEmpty else { return }
+        // a new Google picture replaces one still waiting (the watch drops a half-sent one at the next part 0)
+        let isScreen: (Data) -> Bool = { $0.first == MsgType.screen.rawValue }
+        if msgs.contains(where: isScreen) { queue.removeAll(where: isScreen) }
         queue += msgs
         // a backlog only happens when the link is slow: keep turns, alerts and status, drop stale map and road frames
         if queue.count > 12 {
-            let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue }
+            let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue
+                || $0.first == MsgType.screen.rawValue }
             queue = queue.filter { !isMap($0) } + msgs.filter(isMap)
         }
         pump()

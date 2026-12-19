@@ -16,9 +16,12 @@ public struct ScreenReport: Codable, Sendable, Equatable {
     public var route: [[Int]]
     /// Other roads, pixel polylines (absent from older reports).
     public var roads: [[[Int]]]?
+    /// Google's map shrunk for the watch (Raster.frame), when the extension made one.
+    public var raster: Data?
 
     public init(t: Double, width: Int, height: Int, reading r: ScreenReading, bannerLines: [String],
-                footerLines: [String]) {
+                footerLines: [String], raster: [UInt8]? = nil) {
+        self.raster = raster.map { Data($0) }
         self.t = t
         self.width = width
         self.height = height
@@ -51,6 +54,9 @@ public struct ScreenGuidance: Sendable {
     public static let roadsEvery = 2
     /// Metres across 200 px of the watch's map: 500 is about what Google shows on the phone.
     public var mapScale: UInt16 = 500
+    /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
+    public var useScreen = false
+    var screenFrame: UInt8 = 0
 
     public var enc: Encoder
     public var alerter: Alerter
@@ -150,7 +156,12 @@ public struct ScreenGuidance: Sendable {
                 metresPerPx = 0.5 * metresPerPx + 0.5 * k
             }
             let pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx)
-            if pts.count >= 2 {
+            if useScreen, let pic = rep.raster, !pic.isEmpty {
+                // Google's own picture: no roads or OSM base needed (the route line still goes, for the turn view)
+                if pts.count >= 2 { out += try enc.mapSegments(pts, scale: mapScale) }
+                screenFrame &+= 1
+                out += try enc.screen(frame: screenFrame, [UInt8](pic))
+            } else if pts.count >= 2 {
                 let (osmMsgs, shown) = try osmMessages(reading, width: rep.width)
                 out += osmMsgs // VIEW before the map: the map's last part redraws with it
                 out += try enc.mapSegments(pts, scale: mapScale)

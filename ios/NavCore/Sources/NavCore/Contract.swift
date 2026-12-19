@@ -8,6 +8,8 @@ public enum MsgType: UInt8 {
     case maneuver = 0x01, mapSeg = 0x02, alert = 0x03, status = 0x04, settings = 0x05, query = 0x06, roads = 0x07
     /// v0.2: OpenStreetMap roads in an anchor frame (once per anchor) and the anchor -> map transform.
     case osmBase = 0x08, view = 0x09
+    /// v0.3: Google's map shrunk onto the watch, run-length coded classes (Raster.swift).
+    case screen = 0x0A
     case ack = 0x81
 }
 
@@ -94,6 +96,8 @@ public enum Contract {
     public static let maxOsmPoints = 1500
     /// (128 - 4 header - 4 base header) / 4
     public static let osmPerMsg = 30
+    /// 128 - 4 header - 4 screen header
+    public static let screenPerMsg = 120
     /// Between two road lines.
     public static let penUp: (Int16, Int16) = (-32768, -32768)
 
@@ -195,6 +199,18 @@ public struct Encoder: Sendable {
         return out
     }
 
+    /// Google's shrunk map (Raster.swift); body frame u8, part u8, parts u8, n u8, n bytes.
+    public mutating func screen(frame: UInt8, _ data: [UInt8]) throws -> [Data] {
+        var chunks = stride(from: 0, to: data.count, by: Contract.screenPerMsg).map {
+            Array(data[$0..<Swift.min($0 + Contract.screenPerMsg, data.count)])
+        }
+        if chunks.isEmpty { chunks = [[]] }
+        guard chunks.count <= 255 else { throw ContractError.tooLong(chunks.count) }
+        return try chunks.enumerated().map { part, c in
+            try msg(.screen, [frame, UInt8(part), UInt8(chunks.count), UInt8(c.count)] + c)
+        }
+    }
+
     /// Anchor -> map metres for the OSM roads: ((a x - b y) / 4096 + ux, (b x + a y) / 4096 + uy); show false hides them.
     public mutating func view(anchor: UInt8, show: Bool, a: Int16 = 0, b: Int16 = 0, ux: Int16 = 0,
                               uy: Int16 = 0) throws -> Data {
@@ -243,11 +259,13 @@ public struct Encoder: Sendable {
         return try msg(.status, p)
     }
 
-    public mutating func settings(vibrate: Bool, units: UInt8 = 0, preM: UInt16 = 200, nowM: UInt16 = 30) throws
-        -> Data {
+    /// sound (v0.3): turn beeps from the watch's speaker; nil leaves it out (6-byte body, as v0.2).
+    public mutating func settings(vibrate: Bool, units: UInt8 = 0, preM: UInt16 = 200, nowM: UInt16 = 30,
+                                  sound: Bool? = nil) throws -> Data {
         var p: [UInt8] = [vibrate ? 1 : 0, units]
         p.le16(preM)
         p.le16(nowM)
+        if let sound { p.append(sound ? 1 : 0) }
         return try msg(.settings, p)
     }
 

@@ -9,6 +9,9 @@ import UIKit
 @MainActor final class NavModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     // settings, kept between launches
     @AppStorage("vibrate") var vibrate = true { didSet { sendSettings() } }
+    @AppStorage("watchSound") var watchSound = true { didSet { sendSettings() } }
+    /// "roads": roads drawn from Google + Apple/OSM; "screen": Google's map shrunk onto the watch.
+    @AppStorage("mapStyle") var mapStyle = "screen" { didSet { screenGuidance.useScreen = mapStyle == "screen" } }
     @AppStorage("keepAwake") var keepAwake = true { didSet { applyKeepAwake() } }
     /// Connect to the watch when the app opens (it then reconnects on its own whenever the link drops).
     @AppStorage("autoWatch") var autoWatch = true
@@ -129,6 +132,7 @@ import UIKit
         screenGuidance.alerter.preM = preM
         screenGuidance.alerter.nowM = nowM
         screenGuidance.mapScale = UInt16(clamping: mapScale)
+        screenGuidance.useScreen = mapStyle == "screen"
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
         if let f = screenGuidance.fit {
@@ -297,7 +301,7 @@ import UIKit
     /// Roads around the phone, from Apple Maps pictures or OpenStreetMap (Overpass API, free): once per ~600 m,
     /// retried after 30 s.
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
-        guard !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
+        guard mapStyle == "roads", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude) else { return }
         osmFetching = true
         if mapSource == "apple" {
@@ -356,7 +360,8 @@ import UIKit
     }
 
     func sendSettings() {
-        guard let m = try? enc.settings(vibrate: vibrate, preM: UInt16(clamping: preM), nowM: UInt16(clamping: nowM))
+        guard let m = try? enc.settings(vibrate: vibrate, preM: UInt16(clamping: preM), nowM: UInt16(clamping: nowM),
+                                       sound: watchSound)
         else { return }
         watch.send([m])
     }

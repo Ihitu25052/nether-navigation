@@ -15,6 +15,8 @@ PEN_UP = (-32768, -32768)
 MAX_ROAD_POINTS = 240 # watch buffer, separators included
 OSM_BASE = 0x08       # v0.2: OpenStreetMap roads in an anchor frame, sent once per anchor; PEN_UP between lines
 VIEW = 0x09           # v0.2: anchor -> view transform for the OSM roads, with every map
+SCREEN = 0x0A         # v0.3: Google's map shrunk onto the watch, run-length coded classes (raster.py)
+SCREEN_PER_MSG = 120  # 128 - 4 header - 4 screen header
 MAX_OSM_POINTS = 1500 # watch buffer, separators included
 OSM_PER_MSG = 30      # (128 - 4 header - 4 base header) / 4
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
@@ -111,14 +113,26 @@ class Encoder:
         (b x + a y) / 4096 + uy) in the map's metres; show 0 hides the OSM roads."""
         return self._msg(VIEW, struct.pack("<BBhhhh", anchor, int(show), a, b, ux, uy))
 
+    def screen(self, frame: int, data: bytes) -> list[bytes]:
+        """body: frame u8, part u8, parts u8, n u8, n bytes of the coded picture (raster.py). The watch shows a
+        picture once every part of it has come, in order."""
+        chunks = [data[i:i + SCREEN_PER_MSG] for i in range(0, len(data), SCREEN_PER_MSG)] or [b""]
+        if len(chunks) > 255:
+            raise ValueError("picture too big")
+        return [self._msg(SCREEN, struct.pack("<BBBB", frame & 255, part, len(chunks), len(c)) + c)
+                for part, c in enumerate(chunks)]
+
     def alert(self, pattern: str) -> bytes:
         return self._msg(ALERT, bytes([ALERTS[pattern]]))
 
     def status(self, state: str, eta_min: int = 0, remain_m: int = 0, source: int = 0) -> bytes:
         return self._msg(STATUS, struct.pack("<BHIB", STATES[state], eta_min, remain_m, source))
 
-    def settings(self, vibrate: bool, units: int = 0, pre_m: int = 200, now_m: int = 30) -> bytes:
-        return self._msg(SETTINGS, struct.pack("<BBHH", int(vibrate), units, pre_m, now_m))
+    def settings(self, vibrate: bool, units: int = 0, pre_m: int = 200, now_m: int = 30,
+                 sound: bool | None = None) -> bytes:
+        """sound (v0.3): turn beeps from the watch's speaker; None leaves the byte out (v0.2 body)."""
+        body = struct.pack("<BBHH", int(vibrate), units, pre_m, now_m)
+        return self._msg(SETTINGS, body + (b"" if sound is None else bytes([int(sound)])))
 
     def query(self) -> bytes:
         return self._msg(QUERY, b"")

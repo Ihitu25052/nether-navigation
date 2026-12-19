@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).parent))
 import gscreen as g  # noqa: E402
+import raster  # noqa: E402
 
 TEAL, WHITE = (1, 95, 97), (255, 255, 255)
 
@@ -74,7 +75,9 @@ def main():
                     "py": {"arrow": s.arrow, "then": s.then_arrow, "puck": s.puck, "route": s.route_px,
                            "banner": [s.banner.x0, s.banner.y0, s.banner.x1, s.banner.y1] if s.banner else None,
                            "map": g.map_metres(s, im.size[0]), "roads": s.roads_px,
-                           "road_m": g.road_metres(s, im.size[0])}})
+                           "road_m": g.road_metres(s, im.size[0]),
+                           "raster": base64.b64encode(raster.frame(im, s)).decode(),
+                           "raster_zoom": base64.b64encode(raster.frame(im, s, zoom=1.3)).decode()}})
         assert len(s.roads_px) >= 3, (name, s.roads_px)
         assert s.arrow == arrow and s.then_arrow == then, (name, s.arrow, s.then_arrow)
     dst = Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/gscreen-golden.json"
