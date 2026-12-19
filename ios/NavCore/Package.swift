@@ -14,6 +14,6 @@ let package = Package(
         .target(name: "NavCore"),
         .target(name: "WatchWire"),
         .testTarget(name: "WatchWireTests", dependencies: ["WatchWire"], resources: [.copy("vectors.json")]),
-        .testTarget(name: "NavCoreTests", dependencies: ["NavCore", "WatchWire"], resources: [.copy("golden.json"), .copy("gscreen-golden.json"), .copy("osm-golden.json"), .copy("apple-golden.json")]),
+        .testTarget(name: "NavCoreTests", dependencies: ["NavCore", "WatchWire"], resources: [.copy("golden.json"), .copy("gscreen-golden.json"), .copy("osm-golden.json"), .copy("apple-golden.json"), .copy("blend-golden.json")]),
     ]
 )

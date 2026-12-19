@@ -374,7 +374,8 @@ public enum GScreen {
     static func road(_ c: (Int, Int, Int), day: Bool) -> Bool {
         let (r, g, b) = c
         if day { return r >= 120 && r <= 190 && b - r >= 12 && b - r <= 50 && g >= r && g <= b + 4 }
-        let grey = r >= 50 && r <= 125 && g >= 75 && g <= 140 && b >= 100 && b <= 170 && b - r >= 25 && b - r <= 70
+        // b up to 185, b - r up to 80: the screen recorder gives (102,121,175) where a screenshot has (104,120,168)
+        let grey = r >= 50 && r <= 125 && g >= 75 && g <= 140 && b >= 100 && b <= 185 && b - r >= 25 && b - r <= 80
         let alt = r >= 60 && r <= 110 && g >= 115 && g <= 160 && b >= 160 && b <= 210 && b - r >= 80 && b - r <= 125
         return grey || alt // alt: an alternative route, (84,136,185) at night; it is a road too
     }

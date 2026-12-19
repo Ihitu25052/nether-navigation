@@ -168,11 +168,18 @@ struct SettingsView: View {
                     if model.usesGoogleScreen {
                         Picker("Kiểu bản đồ trên đồng hồ", selection: $model.mapStyle) {
                             Text("Ảnh Google thu nhỏ").tag("screen")
+                            Text("Apple + OSM khớp theo Google").tag("blend")
                             Text("Vẽ lại đường").tag("roads")
                         }
                         if model.mapStyle == "screen" {
                             Text("Đồng hồ hiện chính bản đồ Google trên iPhone, thu nhỏ lại (4 màu: nền, toà nhà, đường, tuyến xanh), khoảng 1–2 lần mỗi giây.")
                                 .font(.footnote).foregroundStyle(.secondary)
+                        } else if model.mapStyle == "blend" {
+                            Text("iPhone vẽ bản đồ Apple quanh vị trí, thêm đường OpenStreetMap, rồi xoay và thu phóng theo các đường trên màn hình Google. Tuyến xanh, mũi tên và số mét vẫn lấy từ Google. Khi chưa khớp, đồng hồ hiện ảnh Google thu nhỏ.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Đường đã có", value: "\(model.osmWays)")
+                            if let f = model.osmFit { LabeledContent("Khớp với Google", value: f) }
+                            LabeledContent("Đồng hồ đang hiện", value: model.blendOn ? "bản đồ Apple/OSM" : "ảnh Google")
                         } else {
                         Picker("Bản đồ trên đồng hồ", selection: $model.mapScale) {
                             Text("Gần (300 m)").tag(300)

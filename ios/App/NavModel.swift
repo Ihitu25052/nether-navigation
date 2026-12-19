@@ -11,7 +11,9 @@ import UIKit
     @AppStorage("vibrate") var vibrate = true { didSet { sendSettings() } }
     @AppStorage("watchSound") var watchSound = true { didSet { sendSettings() } }
     /// "roads": roads drawn from Google + Apple/OSM; "screen": Google's map shrunk onto the watch.
-    @AppStorage("mapStyle") var mapStyle = "screen" { didSet { screenGuidance.useScreen = mapStyle == "screen" } }
+    @AppStorage("mapStyle") var mapStyle = "screen" {
+        didSet { screenGuidance.useScreen = mapStyle != "roads"; screenGuidance.useBlend = mapStyle == "blend" }
+    }
     @AppStorage("keepAwake") var keepAwake = true { didSet { applyKeepAwake() } }
     /// Connect to the watch when the app opens (it then reconnects on its own whenever the link drops).
     @AppStorage("autoWatch") var autoWatch = true
@@ -57,6 +59,8 @@ import UIKit
     @Published private(set) var snapshotNote: String?
     /// The last picture the screen reader saw (PNG in the temporary folder), for "Xuất khung hình".
     @Published private(set) var lastFrame: URL?
+    /// The watch shows the Apple/OSM picture (true) or Google's (false) in the blend style.
+    @Published private(set) var blendOn = false
     private var osmFailedAt = Date.distantPast
 
     let watch = WatchLink()
@@ -139,9 +143,11 @@ import UIKit
         screenGuidance.alerter.preM = preM
         screenGuidance.alerter.nowM = nowM
         screenGuidance.mapScale = UInt16(clamping: mapScale)
-        screenGuidance.useScreen = mapStyle == "screen"
+        screenGuidance.useScreen = mapStyle != "roads"
+        screenGuidance.useBlend = mapStyle == "blend"
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
+        if blendOn != screenGuidance.blended { blendOn = screenGuidance.blended }
         if let f = screenGuidance.fit {
             osmFit = f.ok ? "khớp \(Int(f.share * 100))% · lệch \(String(format: "%.1f", f.rms)) m" : "chưa khớp"
         }
@@ -269,7 +275,7 @@ import UIKit
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         location = loc
-        if usesGoogleScreen, osmRoads, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
+        if usesGoogleScreen, osmRoads || mapStyle == "blend", loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
             screenGuidance.setRider(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
                                     course: loc.course >= 0 && loc.speed > 1.5 ? loc.course : nil)
             fetchOsmIfNeeded(loc.coordinate)
@@ -308,55 +314,67 @@ import UIKit
     /// Roads around the phone, from Apple Maps pictures or OpenStreetMap (Overpass API, free): once per ~600 m,
     /// retried after 30 s.
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
-        guard mapStyle == "roads", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
+        guard mapStyle != "screen", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude) else { return }
         osmFetching = true
-        if mapSource == "apple" {
-            Task {
-                defer { osmFetching = false }
-                do {
-                    let ways = try await AppleSnapshot.roads(around: c)
-                    guard mapSource == "apple" else { return }
-                    screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
-                    osmWays = ways.count
-                    osmFit = "đã vẽ bản đồ Apple"
-                } catch {
-                    osmFailedAt = Date()
-                    osmFit = "không vẽ được bản đồ Apple: \(error.localizedDescription)"
-                }
-            }
-            return
-        }
+        let blend = mapStyle == "blend"
+        let source = mapSource
         Task {
             defer { osmFetching = false }
-            let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
-            // a strict encoding for the form body: only letters, digits and -._~ stay as they are
-            let body = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
-            var problems: [String] = []
-            // public Overpass servers (free); the next one when one is busy or unreachable
-            for host in ["overpass-api.de", "overpass.private.coffee", "maps.mail.ru/osm/tools/overpass"] {
+            var ways: [[(lat: Double, lon: Double)]] = []
+            var notes: [String] = []
+            // blend: Apple's picture plus OSM roads into one world map; roads: the chosen source only
+            let world = blend ? Blend.WorldMap(lat0: c.latitude, lon0: c.longitude) : nil
+            if blend || source == "apple" {
                 do {
-                    var req = URLRequest(url: URL(string: "https://\(host)/api/interpreter")!)
-                    req.httpMethod = "POST"
-                    req.timeoutInterval = 60
-                    req.setValue("NetherNav/0.4 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
-                    req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-                    req.httpBody = Data(("data=" + body).utf8)
-                    let (data, resp) = try await URLSession.shared.data(for: req)
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    guard code == 200 else { problems.append("\(host.prefix(14)): HTTP \(code)"); continue }
-                    let ways = try Osm.parseOverpass(data)
-                    screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
-                    osmWays = ways.count
-                    osmFit = "đã tải \(data.count / 1024) KB từ \(host.prefix(14))"
-                    return
+                    ways += try await AppleSnapshot.roads(around: c, world: world)
+                    notes.append("đã vẽ bản đồ Apple")
                 } catch {
-                    problems.append("\(host.prefix(14)): \(error.localizedDescription)")
+                    notes.append("Apple: \(error.localizedDescription)")
                 }
             }
-            osmFailedAt = Date()
-            osmFit = "không tải được: " + problems.joined(separator: "; ")
+            if blend || source == "osm" {
+                let (w, note) = await overpass(c)
+                ways += w
+                world?.addWays(w)
+                notes.append(note)
+            }
+            guard !ways.isEmpty else {
+                osmFailedAt = Date()
+                osmFit = "không có bản đồ: " + notes.joined(separator: "; ")
+                return
+            }
+            screenGuidance.layer.setWays(ways, lat: c.latitude, lon: c.longitude)
+            screenGuidance.world = world
+            osmWays = ways.count
+            osmFit = notes.joined(separator: "; ")
         }
+    }
+
+    /// OpenStreetMap roads around c from the public Overpass servers (free); empty and the reason when none answers.
+    private func overpass(_ c: CLLocationCoordinate2D) async -> ([[(lat: Double, lon: Double)]], String) {
+        let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
+        // a strict encoding for the form body: only letters, digits and -._~ stay as they are
+        let body = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
+        var problems: [String] = []
+        for host in ["overpass-api.de", "overpass.private.coffee", "maps.mail.ru/osm/tools/overpass"] {
+            do {
+                var req = URLRequest(url: URL(string: "https://\(host)/api/interpreter")!)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 60
+                req.setValue("NetherNav/0.4 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                req.httpBody = Data(("data=" + body).utf8)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { problems.append("\(host.prefix(14)): HTTP \(code)"); continue }
+                let ways = try Osm.parseOverpass(data)
+                return (ways, "OSM \(data.count / 1024) KB từ \(host.prefix(14))")
+            } catch {
+                problems.append("\(host.prefix(14)): \(error.localizedDescription)")
+            }
+        }
+        return ([], "OSM không tải được: " + problems.joined(separator: "; "))
     }
 
     private func checkGPS() {

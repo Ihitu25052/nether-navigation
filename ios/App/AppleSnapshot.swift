@@ -8,7 +8,9 @@ enum AppleSnapshot {
     static let spanM = 1200.0
 
     /// The roads of Apple's map around the phone, as (lat, lon) lines: 3 x 3 dark pictures, 1200 m each, 1 m a pixel.
-    static func roads(around c: CLLocationCoordinate2D) async throws -> [[(lat: Double, lon: Double)]] {
+    /// world: also fills this class map (Blend) with each picture.
+    static func roads(around c: CLLocationCoordinate2D, world: Blend.WorldMap? = nil) async throws
+        -> [[(lat: Double, lon: Double)]] {
         var out: [[(lat: Double, lon: Double)]] = []
         for t in AppleRoads.tileCentres(lat: c.latitude, lon: c.longitude) {
             let center = CLLocationCoordinate2D(latitude: t.lat, longitude: t.lon)
@@ -25,7 +27,8 @@ enum AppleSnapshot {
             let snap = try await MKMapSnapshotter(options: o).start()
             guard let img = rgba(snap.image) else { continue }
             out += await Task.detached(priority: .utility) {
-                AppleRoads.ways(img, lat0: t.lat, lon0: t.lon)
+                world?.addApple(img, lat: t.lat, lon: t.lon)
+                return AppleRoads.ways(img, lat0: t.lat, lon0: t.lon)
             }.value
         }
         return out

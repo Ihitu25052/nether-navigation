@@ -61,6 +61,11 @@ public struct ScreenGuidance: Sendable {
     /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
     public var useScreen = false
     var screenFrame: UInt8 = 0
+    /// With useScreen: Apple/OSM (world) as the picture, placed by the fit to Google; Google's picture when it fails.
+    public var useBlend = false
+    public var world: Blend.WorldMap?
+    /// The last picture was the blended one.
+    public private(set) var blended = false
 
     public var enc: Encoder
     public var alerter: Alerter
@@ -99,7 +104,18 @@ public struct ScreenGuidance: Sendable {
             out += try enc.osmBase(anchor: layer.anchorId, layer.base)
             baseAt = n
         }
-        guard let grid = layer.grid, let anchor = layer.anchor else { return (out, false) }
+        guard let sim = fitNow(r, width: width) else {
+            out.append(try enc.view(anchor: layer.anchorId, show: false))
+            return (out, false)
+        }
+        let v = Osm.view(sim, alignAngle: Osm.alignAngle(r, width: width, metresPerPx: metresPerPx))
+        out.append(try enc.view(anchor: layer.anchorId, show: true, a: v.0, b: v.1, ux: v.2, uy: v.3))
+        return (out, true)
+    }
+
+    /// Fits the layer's roads to this Google frame (anchor metres -> screen metres); nil when the fit is poor.
+    mutating func fitNow(_ r: ScreenReading, width: Int) -> Osm.Sim? {
+        guard let rider, let grid = layer.grid, let anchor = layer.anchor else { return nil }
         let samples = Osm.screenSamples(r, width: width, metresPerPx: metresPerPx)
         var f = layer.last.map { Osm.fit(samples, grid, start: $0) }
         if f == nil || !f!.ok {
@@ -107,15 +123,17 @@ public struct ScreenGuidance: Sendable {
             f = Osm.fitBest(samples, grid, start: Osm.guess(rider: p, courseDeg: rider.course, s: layer.last?.s ?? 1))
         }
         fit = f
-        guard let f, f.ok else {
-            layer.last = nil
-            out.append(try enc.view(anchor: layer.anchorId, show: false))
-            return (out, false)
-        }
+        guard let f, f.ok else { layer.last = nil; return nil }
         layer.last = f.sim
-        let v = Osm.view(f.sim, alignAngle: Osm.alignAngle(r, width: width, metresPerPx: metresPerPx))
-        out.append(try enc.view(anchor: layer.anchorId, show: true, a: v.0, b: v.1, ux: v.2, uy: v.3))
-        return (out, true)
+        return f.sim
+    }
+
+    /// Apple/OSM through the fit with Google's route on top, or nil (no world, no fit).
+    mutating func blendPicture(_ r: ScreenReading, width: Int, google: [UInt8]) -> [UInt8]? {
+        guard useBlend, let world, let rider, !layer.ways.isEmpty, r.puck != nil else { return nil }
+        _ = layer.reanchor(lat: rider.lat, lon: rider.lon)
+        guard let sim = fitNow(r, width: width), let anchor = layer.anchor else { return nil }
+        return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx)
     }
 
     public init(encoder: Encoder = Encoder(), preM: Int = 200, nowM: Int = 30) {
@@ -164,7 +182,9 @@ public struct ScreenGuidance: Sendable {
                 // Google's own picture: no roads or OSM base needed (the route line still goes, for the turn view)
                 if pts.count >= 2 { out += try enc.mapSegments(pts, scale: mapScale) }
                 screenFrame &+= 1
-                out += try enc.screen(frame: screenFrame, [UInt8](pic))
+                let mix = blendPicture(reading, width: rep.width, google: [UInt8](pic))
+                blended = mix != nil
+                out += try enc.screen(frame: screenFrame, mix ?? [UInt8](pic))
             } else if pts.count >= 2 {
                 let (osmMsgs, shown) = try osmMessages(reading, width: rep.width)
                 out += osmMsgs // VIEW before the map: the map's last part redraws with it
