@@ -1,5 +1,5 @@
 //! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds other roads on the mini map, v0.2 the
-//! OpenStreetMap layer: roads sent once in an anchor frame, moved on the watch by a VIEW transform).
+//! OpenStreetMap layer, v0.3 two extra views: distance rings and a nearest-road radar).
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -24,6 +24,14 @@ mod device {
     const CYAN: u16 = 0x07ff; // route line on the mini map
     const ROAD: u16 = 0x6390; // other roads, blue-grey (100,112,132) under the route
     const OSM_ROAD: u16 = 0x52ef; // OpenStreetMap roads (80,92,120): a little darker than Google's
+
+    const RING: u16 = 0x3186; // distance rings, rays with no road (48,48,48)
+    const RING_TEXT: u16 = 0x7bcf;
+    const RADAR_ROAD: u16 = 0x3186; // roads under the radar rays, dim (48,48,48)
+    const RINGS_M: [u32; 6] = [25, 50, 100, 200, 500, 1000];
+    const LABEL_PX: i64 = 72;
+    const RAYS: u32 = 24; // radar: one ray every 15 degrees
+    const RADAR_SKIP_M: u32 = 20; // the road under the rider is not "the nearest road"
 
     pub const STALE_MS: u32 = 5000;
     const MAX_POINTS: usize = 64;
@@ -105,7 +113,7 @@ mod device {
         vibrate_on: bool,
         stale: bool,
         last_ms: u32,
-        map_view: bool,
+        mode: u8, // 0 turn, 1 map, 2 map + distance rings, 3 radar (tap / crown cycles)
         played: u16,
         suppressed: u16,
         failed: u16,
@@ -174,6 +182,39 @@ mod device {
         api.text(x, 320, if km { "km" } else { "m" }, MUTED);
     }
 
+    /// Direction k of n, clockwise from straight ahead (up), as screen (dx, dy) in 1/1024.
+    pub fn ray_dir(k: u32, n: u32) -> (i32, i32) {
+        // sin over a quarter turn in 1/1024, every 3.75 degrees (n divides 96)
+        const SIN: [i32; 25] = [0, 67, 134, 200, 265, 329, 392, 453, 512, 569, 623, 675, 724, 770, 812, 851,
+                                887, 918, 946, 970, 989, 1004, 1015, 1022, 1024];
+        let i = (k * (96 / n)) % 96; // index in 96ths of a turn
+        let (q, r) = (i / 24, (i % 24) as usize);
+        let (s, c) = (SIN[r], SIN[24 - r]);
+        match q { 0 => (s, -c), 1 => (c, s), 2 => (-s, c), _ => (-c, -s) }
+    }
+
+    /// Pixels from the rider to the edge of the round map along (dx, dy) in 1/1024.
+    pub fn edge_px(dx: i32, dy: i32) -> i64 {
+        let (ox, oy) = ((ME_X - MAP_CX) as i64, (ME_Y - MAP_CY) as i64);
+        let (dx, dy) = (dx as i64, dy as i64);
+        // |o + t d/1024|^2 = R^2, t >= 0
+        let b = ox * dx + oy * dy; // * 1024
+        let disc = b * b - (ox * ox + oy * oy - MAP_R2 as i64) * 1024 * 1024;
+        (isqrt(disc) - b) / 1024
+    }
+
+    fn isqrt(v: i64) -> i64 {
+        if v <= 0 { return 0; }
+        let mut x = v; let mut y = (x + 1) / 2;
+        while y < x { x = y; y = (x + v / x) / 2; }
+        x
+    }
+
+    /// Close roads warm, far roads cool.
+    fn radar_colour(m: i64) -> u16 {
+        if m < 30 { 0xfa20 } else if m < 60 { 0xfd20 } else if m < 120 { 0xffe0 } else { 0x37ed }
+    }
+
     fn banner(api: &Api) {
         api.rect(133, 36, 200, 40, RED);
         center(api, 48, "NO DATA", BLACK);
@@ -205,12 +246,6 @@ mod device {
             (ME_X + p.0 as i32 * MAP_PX / s, ME_Y - p.1 as i32 * MAP_PX / s)
         }
 
-        fn segment(&self, api: &Api, a: (i16, i16), b: (i16, i16), half: i32, c: u16) {
-            let (x0, y0) = self.map_xy(a);
-            let (x1, y1) = self.map_xy(b);
-            self.segment_px(api, (x0, y0), (x1, y1), half, c);
-        }
-
         fn segment_px(&self, api: &Api, (x0, y0): (i32, i32), (x1, y1): (i32, i32), half: i32, c: u16) {
             // both ends past the same side of the round map: nothing to draw
             const R: i32 = 206;
@@ -236,8 +271,9 @@ mod device {
             (ME_X + mx * MAP_PX / s, ME_Y - my * MAP_PX / s)
         }
 
-        fn draw_map(&self, api: &Api) {
-            let c = if self.stale { GREY } else { CYAN };
+        /// Every road segment on the screen in pixels (OSM/Apple base, Google roads, then the route), with
+        /// its layer: 0 base, 1 Google road, 2 route.
+        fn segments(&self, api: &Api, mut f: impl FnMut((i32, i32), (i32, i32), u8)) {
             let fresh = |t: u32| api.now().wrapping_sub(t) < ROADS_MS;
             if self.osm_ready && self.view.1 && self.view.0 == self.osm_anchor && !self.stale && fresh(self.view_ms) {
                 let mut prev: Option<(i32, i32)> = None;
@@ -245,7 +281,7 @@ mod device {
                     let p = self.osm[i];
                     if p.0 == PEN_UP { prev = None; continue; }
                     let q = self.osm_xy(p);
-                    if let Some(o) = prev { self.segment_px(api, o, q, 1, OSM_ROAD); }
+                    if let Some(o) = prev { f(o, q, 0); }
                     prev = Some(q);
                 }
             }
@@ -253,13 +289,118 @@ mod device {
                 for i in 1..self.nroads {
                     let (a, b) = (self.roads[i - 1], self.roads[i]);
                     if a.0 == PEN_UP || b.0 == PEN_UP { continue; }
-                    self.segment(api, a, b, 1, ROAD);
+                    f(self.map_xy(a), self.map_xy(b), 1);
                 }
             }
-            for i in 1..self.npoints {
-                self.segment(api, self.points[i - 1], self.points[i], 3, c);
-            }
+            for i in 1..self.npoints { f(self.map_xy(self.points[i - 1]), self.map_xy(self.points[i]), 2); }
+        }
+
+        fn rider(&self, api: &Api) {
             for i in 0..16i16 { api.rect(ME_X as i16 - i / 2, ME_Y as i16 - 8 + i, (i + 1) as u16, 1, WHITE); }
+        }
+
+        fn draw_map(&self, api: &Api, rings: bool) {
+            let c = if self.stale { GREY } else { CYAN };
+            if rings { self.draw_rings(api); }
+            self.segments(api, |a, b, layer| match layer {
+                0 => self.segment_px(api, a, b, 1, OSM_ROAD),
+                1 => self.segment_px(api, a, b, 1, ROAD),
+                _ => self.segment_px(api, a, b, 3, c),
+            });
+            if rings { self.ring_labels(api); }
+            self.rider(api);
+            self.header(api);
+        }
+
+        /// Rings ME..d metres for the nice distances that fit the round map at the current scale.
+        fn rings(&self) -> impl Iterator<Item = (u32, i32)> + '_ {
+            let s = self.scale_m.max(1) as i32;
+            RINGS_M.iter().map(move |&d| (d, d as i32 * MAP_PX / s)).filter(|&(_, r)| (16..=215).contains(&r))
+        }
+
+        fn draw_rings(&self, api: &Api) {
+            for (_, r) in self.rings() {
+                for k in 0..RAYS * 4 {
+                    let (dx, dy) = ray_dir(k, RAYS * 4);
+                    let (x, y) = (ME_X + r * dx / 1024, ME_Y + r * dy / 1024);
+                    let (ex, ey) = (x - MAP_CX, y - MAP_CY);
+                    if ex * ex + ey * ey <= MAP_R2 { api.rect(x as i16 - 1, y as i16 - 1, 3, 3, RING); }
+                }
+            }
+        }
+
+        fn ring_labels(&self, api: &Api) {
+            for (d, r) in self.rings() {
+                let mut l = Line::new();
+                let _ = write!(l, "{}", d);
+                // up-left of the rider (45 degrees), outside the ring
+                let x = ME_X - r * 724 / 1024 - l.len as i32 * 16;
+                let y = ME_Y - r * 724 / 1024 - 22;
+                let (ex, ey) = (x - MAP_CX, y - MAP_CY);
+                if ex * ex + ey * ey <= MAP_R2 { api.text(x as i16, y as i16, l.as_str(), RING_TEXT); }
+            }
+        }
+
+        /// Radar: from the rider, the nearest road in each of RAYS directions (roads under the rider skipped).
+        fn draw_radar(&self, api: &Api) {
+            let s = self.scale_m.max(1) as i64;
+            let skip = (RADAR_SKIP_M as i64 * MAP_PX as i64 / s).max(3); // pixels
+            let mut hit = [0i64; RAYS as usize]; // pixels * 16; 0 = none
+            let mut edge = [0i64; RAYS as usize];
+            for k in 0..RAYS {
+                let (dx, dy) = ray_dir(k, RAYS);
+                edge[k as usize] = edge_px(dx, dy) * 16;
+            }
+            let c = if self.stale { GREY } else { CYAN };
+            self.segments(api, |a, b, layer| {
+                if layer == 2 { self.segment_px(api, a, b, 1, c); }
+                else { self.segment_px(api, a, b, 1, RADAR_ROAD); }
+                let (ax, ay) = ((a.0 - ME_X) as i64, (a.1 - ME_Y) as i64);
+                let (ex, ey) = ((b.0 - a.0) as i64, (b.1 - a.1) as i64);
+                for k in 0..RAYS {
+                    let (dx, dy) = ray_dir(k, RAYS);
+                    let (dx, dy) = (dx as i64, dy as i64);
+                    // ME + t d = a + u e, d in 1/1024: denom = d x e
+                    let den = dx * ey - dy * ex;
+                    if den == 0 { continue; }
+                    let tn = ax * ey - ay * ex; // t = tn * 1024 / den (pixels)
+                    let un = ax * dy - ay * dx; // u = un / den
+                    let (tn, un, den) = if den < 0 { (-tn, -un, -den) } else { (tn, un, den) };
+                    if un < 0 || un > den || tn <= 0 { continue; }
+                    let t16 = tn * 1024 * 16 / den;
+                    if t16 < skip * 16 || t16 >= edge[k as usize] { continue; }
+                    let h = &mut hit[k as usize];
+                    if *h == 0 || t16 < *h { *h = t16; }
+                }
+            });
+            for k in 0..RAYS {
+                let (dx, dy) = ray_dir(k, RAYS);
+                let t = hit[k as usize];
+                let far = if t == 0 { edge[k as usize] } else { t };
+                let col = if t == 0 { RING } else { radar_colour(t * s as i64 / (MAP_PX as i64 * 16)) };
+                let (x1, y1) = (ME_X + (far * dx as i64 / (1024 * 16)) as i32, ME_Y + (far * dy as i64 / (1024 * 16)) as i32);
+                self.segment_px(api, (ME_X, ME_Y), (x1, y1), if t == 0 { 0 } else { 1 }, col);
+                if t != 0 { api.rect(x1 as i16 - 4, y1 as i16 - 4, 9, 9, col); }
+            }
+            // metres on every third ray (45 degrees), past its end and at least LABEL_PX out
+            for k in (0..RAYS).step_by(3) {
+                let t = hit[k as usize];
+                if t == 0 { continue; }
+                let (dx, dy) = ray_dir(k, RAYS);
+                let m = (t * s as i64 / (MAP_PX as i64 * 16)) as u32;
+                let mut l = Line::new();
+                let _ = write!(l, "{}", m);
+                let far = (t / 16 + 22).max(LABEL_PX);
+                let (x, y) = (ME_X + (far * dx as i64 / 1024) as i32, ME_Y + (far * dy as i64 / 1024) as i32);
+                let x = (x - l.len as i32 * 8).clamp(40, 426 - l.len as i32 * 16);
+                let y = (y - 8).clamp(120, 350);
+                api.text(x as i16, y as i16, l.as_str(), WHITE);
+            }
+            self.rider(api);
+            self.header(api);
+        }
+
+        fn header(&self, api: &Api) {
             if self.stale { banner(api); }
             let mut l = Line::new();
             let (n, km) = distance_parts(self.dist);
@@ -274,8 +415,10 @@ mod device {
                 center(api, 200, "NETHER NAV", MUTED);
                 center(api, 240, "WAITING FOR", WHITE);
                 center(api, 272, "PHONE", WHITE);
-            } else if self.map_view && self.map_ready {
-                self.draw_map(api);
+            } else if self.mode == 3 && self.map_ready {
+                self.draw_radar(api);
+            } else if self.mode > 0 && self.map_ready {
+                self.draw_map(api, self.mode == 2);
             } else {
                 self.draw_turn(api);
             }
@@ -347,7 +490,7 @@ mod device {
                         }
                     }
                     self.building += 1;
-                    if count > 0 && self.building == count as usize { self.map_ready = true; return self.map_view; }
+                    if count > 0 && self.building == count as usize { self.map_ready = true; return self.mode > 0; }
                     false
                 }
                 T_ROADS if body.len() >= 4 => {
@@ -366,7 +509,7 @@ mod device {
                     if count > 0 && self.roads_building == count as usize {
                         self.roads_ready = true;
                         self.roads_ms = api.now();
-                        return self.map_view && self.map_ready;
+                        return self.mode > 0 && self.map_ready;
                     }
                     false
                 }
@@ -419,7 +562,7 @@ mod device {
             b[5..7].copy_from_slice(&self.played.to_le_bytes());
             b[7..9].copy_from_slice(&self.suppressed.to_le_bytes());
             b[9..11].copy_from_slice(&self.msgs.to_le_bytes());
-            b[11] = self.map_view as u8;
+            b[11] = self.mode;
             b[12] = self.kind;
             b[13..17].copy_from_slice(&self.dist.to_le_bytes());
             b[17] = self.state;
@@ -436,7 +579,7 @@ mod device {
             roads: [(0, 0); MAX_ROAD_POINTS], nroads: 0, roads_building: 0, roads_ready: false, roads_ms: 0,
             osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_part: 0, osm_ready: false,
             view: (0, false, 4096, 0, 0, 0), view_ms: 0,
-            scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), map_view: false,
+            scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), mode: 0,
             played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0,
         };
         let mut stored = [0u8; 8];
@@ -451,7 +594,7 @@ mod device {
             let mut redraw = false;
             match event.map(|e| e.kind) {
                 Some(BUTTON) => { nav.motor_off(api); api.keep_screen_on(false); return 0; }
-                Some(TOUCH_DOWN) | Some(CROWN) => { nav.map_view = !nav.map_view; redraw = true; }
+                Some(TOUCH_DOWN) | Some(CROWN) => { nav.mode = (nav.mode + 1) % 4; redraw = true; }
                 Some(PAUSE) => {
                     nav.motor_off(api);
                     loop {
