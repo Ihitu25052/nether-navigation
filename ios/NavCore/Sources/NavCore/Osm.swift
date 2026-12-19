@@ -21,8 +21,8 @@ public enum Osm {
     static let minInlierShare = 0.6
     static let cosTurn = cos(30 * Double.pi / 180)
     static let extraM = 12.0
-    static let startTurns: [Double] = [0, -5, 5, -10, 10]
-    static let startScales: [Double] = [1.0, 0.88, 1.13]
+    public static let startTurns: [Double] = [0, -5, 5, -10, 10]
+    public static let startScales: [Double] = [1.0, 0.88, 1.13]
     /// Google's zoom estimate can be off by a lot when the next turn is far (Google zooms out): fit scales this wide.
     static let minS = 0.5, maxS = 2.0
     /// The wide search when nothing fits: every 20 degrees (Google may be turned by the compass), five scales.
