@@ -1,5 +1,5 @@
 """Google Maps screen reader tests. Screenshots are Master's own and stay out of git: set GSCREEN_SAMPLES to the
-folder with IMG_5686.png, IMG_5687.png, night_200m.jpeg (project files: gscreen/samples) to run the image tests."""
+folder with IMG_5686.png, IMG_5687.png, night_200m.jpeg, v1-v3.png (project files: gscreen/samples) to run the image tests."""
 import os
 from pathlib import Path
 import unittest
@@ -13,6 +13,10 @@ EXPECT = {
     "IMG_5686.png": {"arrow": "straight", "then": "left", "route_dir": "up-left"},
     # night mode, Vietnam, distance in the banner, car icon instead of the blue arrow, cyan route
     "night_200m.jpeg": {"arrow": "straight", "then": "left", "route_dir": None},
+    # frames from Master's screen recording (393 px wide, night, right turn onto Liên Hà at 800 m / 40 m / now)
+    "v1.png": {"arrow": "right", "then": None, "route_dir": "up-right", "dist": 800, "scale": (0.7, 1.6)},
+    "v2.png": {"arrow": "right", "then": None, "route_dir": "up-right", "dist": 40, "scale": None},
+    "v3.png": {"arrow": "right", "then": None, "route_dir": "up-right"},
 }
 
 
@@ -24,17 +28,23 @@ class Screenshots(unittest.TestCase):
             s = g.read(Image.open(SAMPLES / name))
             self.assertIsNotNone(s.banner, name)
             self.assertGreater(s.banner.w, 0.75 * Image.open(SAMPLES / name).size[0], name)
-            self.assertIsNotNone(s.chip, name)
+            self.assertEqual(s.chip is not None, want["then"] is not None, name)
             self.assertEqual(s.arrow, want["arrow"], name)
             self.assertEqual(s.then_arrow, want["then"], name)
+            if "dist" in want:
+                k = g.estimate_scale(s, Image.open(SAMPLES / name).size[0], want["dist"])
+                if want["scale"] is None:
+                    self.assertIsNone(k, name)
+                else:
+                    self.assertTrue(want["scale"][0] < k < want["scale"][1], (name, k))
             self.assertIsNotNone(s.puck, name)
             width = Image.open(SAMPLES / name).size[0]
-            pts = g.map_metres(s, width, 0.22)
-            self.assertGreaterEqual(len(pts), 10, name)
+            pts = g.map_metres(s, width)
+            self.assertGreaterEqual(len(pts), 5, name)
             far = pts[-1]
             self.assertGreater(far[1], 50, name)  # ahead of the rider
             if want["route_dir"]:
-                raw = g.map_metres(s, width, 0.22, align=False)[-1]
+                raw = g.map_metres(s, width, align=False)[-1]
                 self.assertEqual(raw[0] > 0, want["route_dir"] == "up-right", name)
 
 

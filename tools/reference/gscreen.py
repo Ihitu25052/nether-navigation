@@ -188,36 +188,89 @@ def find_puck(a, top: int) -> tuple[float, float]:
     H, W = a.shape[:2]
     m = puck_mask(a)
     m[:top] = False
+    m[int(H * 0.86):] = False  # footer (the blue Gemini star lives there)
+    m[:, :int(W * 0.25)] = False
+    m[:, int(W * 0.75):] = False
     ys, xs = np.nonzero(m)
     if len(xs) >= 200 * (W / REF_W) ** 2:
         return float(xs.mean()), float(ys.mean())
     return W * PUCK_AT[0], H * PUCK_AT[1]
 
 
-def route_points(a, puck, top: int, bottom: int, cell: int | None = None, max_pts: int = 30) -> list[tuple[int, int]]:
-    """Violet route pixels -> one point per grid cell -> ordered by walking from the puck to the nearest cell."""
-    cell = cell or round(30 * a.shape[1] / REF_W)
+def _runs(hits: list[tuple[float, bool]]) -> list[list[float]]:
+    """Contiguous runs of angles that hit the route."""
+    runs, cur = [], []
+    for ang, on in hits:
+        if on:
+            cur.append(ang)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tuple[int, int]]:
+    """Traces the route line (violet by day, cyan by night) from the marker forward, like a pen following it.
+
+    Each step looks ahead on an arc (±100° around the current heading) for route pixels and moves to the middle of
+    the hit; if nothing is there it looks further (overlays such as the play button cut the line). The first step
+    searches all around the marker, preferring "up" (Google drives up the screen)."""
+    H, W = a.shape[:2]
     m = route_mask(a)
     m[:top] = False
     m[bottom:] = False
-    ys, xs = np.nonzero(m)
-    if len(xs) < 100 * (a.shape[1] / REF_W) ** 2 or puck is None:
+    if puck is None or m.sum() < 50 * (W / REF_W) ** 2:
         return []
-    cells: dict[tuple[int, int], list] = {}
-    for x, y in zip(xs[::3], ys[::3]):
-        cells.setdefault((x // cell, y // cell), []).append((x, y))
-    pts = [(int(np.mean([p[0] for p in v])), int(np.mean([p[1] for p in v]))) for v in cells.values() if len(v) >= 5]
-    order, cur = [], puck
-    left = pts[:]
-    while left:
-        i = min(range(len(left)), key=lambda k: (left[k][0] - cur[0]) ** 2 + (left[k][1] - cur[1]) ** 2)
-        d2 = (left[i][0] - cur[0]) ** 2 + (left[i][1] - cur[1]) ** 2
-        if d2 > (4 * cell) ** 2 and (order or d2 > (14 * cell) ** 2):
-            break  # a gap: another line (alternative route) starts here
-        order.append(left.pop(i))
-        cur = order[-1]
-    step = max(1, len(order) // max_pts + (1 if len(order) % max_pts else 0))
-    return order[::step][:max_pts]
+    R = 45 * W / REF_W
+
+    def hit(x, y):
+        xi, yi = int(round(x)), int(round(y))
+        return 0 <= xi < W and 0 <= yi < H and bool(m[yi, xi])
+
+    # start: nearest route pixel to the marker (the line may begin a little ahead of it)
+    ys, xs = np.nonzero(m)
+    d2 = (xs - puck[0]) ** 2 + (ys - puck[1]) ** 2
+    j = int(d2.argmin())
+    if d2[j] > (16 * R) ** 2:
+        return []
+    cur = (float(xs[j]), float(ys[j]))
+    best = None
+    for r in (R, 2 * R):
+        hits = [(ang, hit(cur[0] + r * math.sin(math.radians(ang)), cur[1] - r * math.cos(math.radians(ang))))
+                for ang in range(-180, 180, 5)]
+        runs = _runs(hits)
+        if len(runs) > 1 and hits[0][1] and hits[-1][1]:  # a run across -180/180
+            runs[0] = [x - 360 for x in runs[-1]] + runs[0]
+            runs.pop()
+        if runs:
+            best = min((float(np.mean(rn)) for rn in runs), key=lambda ang: abs((ang + 180) % 360 - 180))
+            break
+    if best is None:
+        return [(int(cur[0]), int(cur[1]))]
+    heading = best
+    pts = [(int(cur[0]), int(cur[1]))]
+    for _ in range(200):
+        moved = False
+        for r in (R, 2 * R, 3 * R, 4 * R, 5 * R, 6 * R, 7 * R):
+            hits = [(ang, hit(cur[0] + r * math.sin(math.radians(ang)), cur[1] - r * math.cos(math.radians(ang))))
+                    for ang in np.arange(heading - 100, heading + 101, 5.0)]
+            runs = _runs(hits)
+            if runs:
+                ang = float(np.mean(min(runs, key=lambda rn: abs(np.mean(rn) - heading))))
+                cur = (cur[0] + r * math.sin(math.radians(ang)), cur[1] - r * math.cos(math.radians(ang)))
+                heading = ang
+                moved = True
+                break
+        if not moved or not (top <= cur[1] < bottom and 0 <= cur[0] < W):
+            break
+        pts.append((int(cur[0]), int(cur[1])))
+    step = max(1, -(-len(pts) // max_pts))
+    out = pts[::step]
+    if out[-1] != pts[-1] and len(out) < max_pts:
+        out.append(pts[-1])
+    return out[:max_pts]
 
 
 def read(img) -> Screen:
@@ -236,7 +289,43 @@ def read(img) -> Screen:
     return s
 
 
-def map_metres(s: Screen, width_px: int, m_per_px: float, align: bool = True) -> list[tuple[int, int]]:
+def bend_index(px: list[tuple[int, int]], min_turn: float = 35.0, span: int = 1) -> int | None:
+    """First route point where the line turns by more than min_turn degrees (the next manoeuvre on screen)."""
+    for i in range(span, len(px) - span):
+        a, b, c = px[i - span], px[i], px[i + span]
+        h1 = math.degrees(math.atan2(b[0] - a[0], a[1] - b[1]))
+        h2 = math.degrees(math.atan2(c[0] - b[0], b[1] - c[1]))
+        if abs((h2 - h1 + 180) % 360 - 180) > min_turn:
+            return i
+    return None
+
+
+def estimate_scale(s: Screen, width_px: int, dist_m: int | None) -> float | None:
+    """Metres per reference pixel from the banner distance and where the route bends on screen.
+
+    Google zooms out on long straights and in near a turn, so this is measured per frame; None when the turn is
+    not on screen (then the caller keeps its last value). Google's 3D tilt makes it a rough average."""
+    if not dist_m or not s.puck or len(s.route_px) < 5:
+        return None
+    # the marker drives up the screen: a turn right under it shows as a bend between "up" and the line
+    lead = [(s.puck[0], s.puck[1] + 60 * width_px / REF_W), s.puck]
+    pts = lead + s.route_px
+    i = bend_index(pts)
+    if i is None:
+        return None
+    path = pts[1:i + 1]
+    px = sum(math.dist(p, q) for p, q in zip(path, path[1:])) * REF_W / width_px
+    if px < 60:
+        return None  # the turn is under the marker: too close to measure
+    return dist_m / px
+
+
+# Measured on a video frame 800 m before a turn (Google zoomed out); Google zooms in near turns, so this is only
+# the starting value until estimate_scale() measures the current frame.
+DEFAULT_M_PER_PX = 1.0
+
+
+def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, align: bool = True) -> list[tuple[int, int]]:
     """Route pixels -> contract metres (x right, y forward) around the puck.
 
     Google's view is heading-up, but its camera lags on bends and at the start (the night sample points the car
