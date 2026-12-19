@@ -3,6 +3,10 @@ import Foundation
 /// What the broadcast extension sends the app for one frame of Google Maps (JSON over UDP on 127.0.0.1).
 public struct ScreenReport: Codable, Sendable, Equatable {
     public static let port: UInt16 = 47999
+    /// The extension's work picture (PNG) every few seconds, for "Xuất khung hình": datagrams of
+    /// "NNF1", id u32 LE, part u16 LE, parts u16 LE, then up to framePart bytes.
+    public static let framePort: UInt16 = 47998
+    public static let framePart = 8000
 
     public var t: Double
     public var width: Int

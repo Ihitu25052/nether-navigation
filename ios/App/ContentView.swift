@@ -241,7 +241,10 @@ struct SettingsView: View {
                 } footer: {
                     Text("Cần đồng hồ đã cài loader SDK và app Nav (nav-dyn). Khi mất kết nối, app tự kết nối lại (sau 2, 5, 10, 20 giây rồi mỗi 30 giây) cho tới khi bấm Ngắt kết nối; app iPhone vẫn dẫn đường được khi không có đồng hồ. Trước khi cài Nav, thoát Nav trên đồng hồ về mặt đồng hồ.")
                 }
-                Section("Bản đồ Apple (thử nghiệm)") {
+                Section("Thử nghiệm") {
+                    if let f = model.lastFrame {
+                        ShareLink(item: f) { Label("Xuất khung hình Google đang đọc", systemImage: "square.and.arrow.up") }
+                    }
                     Button("Tạo ảnh bản đồ Apple ở vị trí này") { model.exportAppleSnapshots() }
                     if let n = model.snapshotNote { Text(n).font(.footnote) }
                     if !model.appleSnapshots.isEmpty {

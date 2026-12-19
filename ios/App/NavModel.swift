@@ -55,6 +55,8 @@ import UIKit
     /// Apple Maps pictures around the phone, to send to the developer (Settings > Gỡ lỗi).
     @Published private(set) var appleSnapshots: [URL] = []
     @Published private(set) var snapshotNote: String?
+    /// The last picture the screen reader saw (PNG in the temporary folder), for "Xuất khung hình".
+    @Published private(set) var lastFrame: URL?
     private var osmFailedAt = Date.distantPast
 
     let watch = WatchLink()
@@ -89,6 +91,11 @@ import UIKit
             screenGuidance.resendBase()
         }
         if autoWatch { connectWatch() }
+        screen.onFrame = { [weak self] png in
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("khung_google_dang_doc.png")
+            try? png.write(to: url)
+            Task { @MainActor in self?.lastFrame = url }
+        }
         screen.onReport = { [weak self] rep in
             Task { @MainActor in self?.feedScreen(rep) }
         }

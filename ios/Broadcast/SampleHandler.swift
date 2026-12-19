@@ -14,17 +14,25 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var busy = false
     private var last = Date.distantPast
     private var conn: NWConnection?
+    private var frameConn: NWConnection?
+    private var lastFrame = Date.distantPast
+    private var frameId: UInt32 = 0
     private static let workWidth = 390
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         let c = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: ScreenReport.port)!, using: .udp)
         c.start(queue: queue)
         conn = c
+        let f = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: ScreenReport.framePort)!, using: .udp)
+        f.start(queue: queue)
+        frameConn = f
     }
 
     override func broadcastFinished() {
         conn?.cancel()
         conn = nil
+        frameConn?.cancel()
+        frameConn = nil
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with type: RPSampleBufferType) {
@@ -70,6 +78,24 @@ final class SampleHandler: RPBroadcastSampleHandler {
                                bannerLines: bannerLines, footerLines: footerLines, raster: pic)
         if let data = try? JSONEncoder().encode(rep) {
             conn?.send(content: data, completion: .idempotent)
+        }
+        // every 10 s while navigating: the picture as this extension sees it, so the app can export it (debugging
+        // colours: the recorder's pixels are not a screenshot's)
+        if r.banner != nil, Date().timeIntervalSince(lastFrame) >= 10, let f = frameConn,
+           let png = ci.pngRepresentation(of: small.cropped(to: CGRect(x: 0, y: 0, width: w, height: h)),
+                                          format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:]) {
+            lastFrame = Date()
+            frameId &+= 1
+            let size = ScreenReport.framePart
+            let parts = (png.count + size - 1) / size
+            for i in 0..<parts {
+                var d = Data("NNF1".utf8)
+                withUnsafeBytes(of: frameId.littleEndian) { d.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt16(i).littleEndian) { d.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt16(parts).littleEndian) { d.append(contentsOf: $0) }
+                d.append(png.subdata(in: (i * size)..<min(png.count, (i + 1) * size)))
+                f.send(content: d, completion: .idempotent)
+            }
         }
     }
 
