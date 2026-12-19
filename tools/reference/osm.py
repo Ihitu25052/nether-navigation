@@ -218,6 +218,7 @@ class Fit:
 # from the banner distance can be 10-20 % off
 START_TURNS = (0.0, -5.0, 5.0, -10.0, 10.0)
 START_SCALES = (1.0, 0.88, 1.13)
+MIN_S, MAX_S = 0.5, 2.0  # Google's zoom estimate can be far off when it zooms out for a far turn
 GOOD_SHARE = 0.9
 
 
@@ -268,7 +269,7 @@ def fit(samples: list[tuple[float, float, float, float]], grid: Grid, start: Sim
             ds.append(q[2] * cur.s)
     share = len(ds) / len(samples)
     rms = math.sqrt(sum(d * d for d in ds) / len(ds)) if ds else 0.0
-    ok = len(ds) >= MIN_INLIERS and share >= MIN_INLIER_SHARE and 0.75 <= cur.s <= 1.33
+    ok = len(ds) >= MIN_INLIERS and share >= MIN_INLIER_SHARE and MIN_S <= cur.s <= MAX_S
     return Fit(cur, ok, len(ds), share, rms)
 
 

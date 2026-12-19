@@ -9,6 +9,8 @@ public enum Blend {
     static let roadHalfM = 3.0
     static let building = (42, 58, 82)
     static let buildingTol = 10
+    /// Of 9 samples: one alone drew every alley as a full cell (a jumble on the watch).
+    static let roadMin = 3
 
     /// Classes (0 ground, 1 building, 2 road) on a north-up grid centred on (lat0, lon0); row 0 is the north edge.
     public final class WorldMap: @unchecked Sendable {
@@ -98,7 +100,7 @@ public enum Blend {
                 if (X - cx) * (X - cx) + (Y - cy) * (Y - cy) > r * r { continue }
                 let gv = gc[j * Raster.grid + i]
                 if gv == 3 { out[j * Raster.grid + i] = 3; continue }
-                // a watch cell spans several world cells: sub x sub samples, a road wins with one, a building with half
+                // a watch cell spans several world cells: sub x sub samples, a road wins with roadMin, a building with half
                 var cnt = [0, 0, 0]
                 let sub = Raster.sub, cell = Double(Raster.cell)
                 for sj in 0..<sub {
@@ -109,7 +111,7 @@ public enum Blend {
                         cnt[Int(world.at(p.x + ae, p.y + an))] += 1
                     }
                 }
-                let v: UInt8 = cnt[2] >= 1 ? 2 : cnt[1] * 2 >= sub * sub ? 1 : 0
+                let v: UInt8 = cnt[2] >= roadMin ? 2 : cnt[1] * 2 >= sub * sub ? 1 : 0
                 out[j * Raster.grid + i] = v == 0 && gv == 2 ? 2 : v
             }
         }

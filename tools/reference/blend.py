@@ -22,6 +22,7 @@ SIZE = int(apple.TILE_M * apple.GRID / RES_M)   # 1800 cells: 3600 m, the 3 x 3 
 ROAD_HALF_M = 3.0                 # OSM roads are drawn this wide each side
 BUILDING = (42, 58, 82)           # Apple dark muted building colour
 BUILDING_TOL = 10                 # |dr|+|dg|+|db|
+ROAD_MIN = 3                      # of 9 samples: one alone drew every alley as a full cell (a jumble on the watch)
 
 
 class WorldMap:
@@ -92,7 +93,7 @@ def compose(google: bytes, world: WorldMap, sim: osm.Sim, anchor: tuple[float, f
             if gv == 3:
                 out[j, i] = 3
                 continue
-            # a watch cell spans several world cells: SUB x SUB samples, a road wins with one, a building with half
+            # a watch cell spans several world cells: SUB x SUB samples, a road wins with ROAD_MIN, a building with half
             cnt = [0, 0, 0]
             for sj in range(R.SUB):
                 for si in range(R.SUB):
@@ -100,6 +101,6 @@ def compose(google: bytes, world: WorldMap, sim: osm.Sim, anchor: tuple[float, f
                     wy = j * R.CELL + (2 * sj + 1) * R.CELL / (2 * R.SUB)
                     e, n = inv.apply((wx - R.ME[0]) * mpw, (R.ME[1] - wy) * mpw)
                     cnt[world.at(e + ae, n + an)] += 1
-            v = 2 if cnt[2] >= 1 else 1 if cnt[1] * 2 >= R.SUB * R.SUB else 0
+            v = 2 if cnt[2] >= ROAD_MIN else 1 if cnt[1] * 2 >= R.SUB * R.SUB else 0
             out[j, i] = 2 if (v == 0 and gv == 2) else v
     return R.encode(out)

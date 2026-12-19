@@ -23,6 +23,11 @@ public enum Osm {
     static let extraM = 12.0
     static let startTurns: [Double] = [0, -5, 5, -10, 10]
     static let startScales: [Double] = [1.0, 0.88, 1.13]
+    /// Google's zoom estimate can be off by a lot when the next turn is far (Google zooms out): fit scales this wide.
+    static let minS = 0.5, maxS = 2.0
+    /// The wide search when nothing fits: every 20 degrees (Google may be turned by the compass), five scales.
+    public static let wideTurns: [Double] = stride(from: 0.0, to: 360.0, by: 20.0).map { $0 }
+    public static let wideScales: [Double] = [1.0, 0.8, 1.25, 0.6, 1.6]
     static let goodShare = 0.9
 
     public typealias P = (x: Double, y: Double)
@@ -265,15 +270,16 @@ public enum Osm {
         }
         let share = Double(ds.count) / Double(samples.count)
         let rms = ds.isEmpty ? 0 : (ds.reduce(0) { $0 + $1 * $1 } / Double(ds.count)).squareRoot()
-        let ok = ds.count >= minInliers && share >= minInlierShare && cur.s >= 0.75 && cur.s <= 1.33
+        let ok = ds.count >= minInliers && share >= minInlierShare && cur.s >= minS && cur.s <= maxS
         return Fit(sim: cur, ok: ok, inliers: ds.count, share: share, rms: rms)
     }
 
     /// fit() from the guess turned and scaled about the rider; the best one (stops at one that lays goodShare).
-    public static func fitBest(_ samples: [Sample], _ grid: Grid, start: Sim) -> Fit {
+    public static func fitBest(_ samples: [Sample], _ grid: Grid, start: Sim, turns: [Double] = startTurns,
+                               scales: [Double] = startScales) -> Fit {
         var best: Fit?
-        for ds in startScales {
-            for dt in startTurns {
+        for ds in scales {
+            for dt in turns {
                 let f = fit(samples, grid, start: start.turned(dt * .pi / 180, ds))
                 if let b = best {
                     if f.inliers > b.inliers || (f.inliers == b.inliers && f.rms < b.rms) { best = f }

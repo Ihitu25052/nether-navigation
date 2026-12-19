@@ -68,6 +68,7 @@ public struct ScreenGuidance: Sendable {
     public private(set) var blended = false
     /// ...placed by the fit to Google (true) or by GPS and course only (false).
     public private(set) var blendFitted = false
+    var wideAt = Int.min / 2
 
     public var enc: Encoder
     public var alerter: Alerter
@@ -120,9 +121,13 @@ public struct ScreenGuidance: Sendable {
         guard let rider, let grid = layer.grid, let anchor = layer.anchor else { return nil }
         let samples = Osm.screenSamples(r, width: width, metresPerPx: metresPerPx)
         var f = layer.last.map { Osm.fit(samples, grid, start: $0) }
-        if f == nil || !f!.ok {
-            let p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
-            f = Osm.fitBest(samples, grid, start: Osm.guess(rider: p, courseDeg: rider.course, s: layer.last?.s ?? 1))
+        let p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
+        let start = Osm.guess(rider: p, courseDeg: rider.course, s: layer.last?.s ?? 1)
+        if f == nil || !f!.ok { f = Osm.fitBest(samples, grid, start: start) }
+        // still nothing: every 4th frame (2 s) a wide search over turns and Google's zoom
+        if !f!.ok, n - wideAt >= 4 {
+            wideAt = n
+            f = Osm.fitBest(samples, grid, start: start, turns: Osm.wideTurns, scales: Osm.wideScales)
         }
         fit = f
         guard let f, f.ok else { layer.last = nil; return nil }
@@ -137,10 +142,10 @@ public struct ScreenGuidance: Sendable {
         guard let anchor = layer.anchor else { return nil }
         // the fit to Google's roads when it holds; else GPS and course alone (Google is heading-up): rougher, but the
         // route, turn and metres still come from Google, so only the background can be off
-        let fitted = fitNow(r, width: width)
-        blendFitted = fitted != nil
-        let sim = fitted ?? Osm.guess(rider: Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon),
-                                      courseDeg: rider.course, s: 1)
+        // only a fit to Google's own roads places the map well enough: GPS and course alone put it off by tens of
+        // metres and degrees (a jumble on the watch, 2026-12-20), so without a fit the watch gets Google's picture
+        guard let sim = fitNow(r, width: width) else { blendFitted = false; return nil }
+        blendFitted = true
         return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx)
     }
 

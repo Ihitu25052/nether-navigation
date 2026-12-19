@@ -85,6 +85,7 @@ import UIKit
         lm.distanceFilter = kCLDistanceFilterNone
         lm.requestWhenInUseAuthorization()
         lm.startUpdatingLocation()
+        lm.startUpdatingHeading() // Google turns its map by the compass while standing
         watch.onAppReturned = { [weak self] in
             guard let self else { return }
             sendSettings()
@@ -279,7 +280,8 @@ import UIKit
         location = loc
         if usesGoogleScreen, osmRoads || mapStyle == "blend", loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
             screenGuidance.setRider(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
-                                    course: loc.course >= 0 && loc.speed > 1.5 ? loc.course : nil)
+                                    course: loc.course >= 0 && loc.speed > 1.5 ? loc.course
+                                        : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }))
             fetchOsmIfNeeded(loc.coordinate)
         }
         guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
