@@ -12,8 +12,8 @@ struct ContentView: View {
             if model.running { TurnCard() }
             Map(position: $camera) {
                 UserAnnotation()
-                if let r = model.mkRoute { MapPolyline(r.polyline).stroke(.cyan, lineWidth: 6) }
-                if let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
+                if !model.usesGoogleScreen, let r = model.mkRoute { MapPolyline(r.polyline).stroke(.cyan, lineWidth: 6) }
+                if !model.usesGoogleScreen, let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
             }
             .mapControls { MapUserLocationButton(); MapCompass() }
             controls
@@ -74,6 +74,9 @@ struct ContentView: View {
                 if model.busy { ProgressView() }
                 if let r = model.mkRoute, !model.running {
                     Text("\(km(Int(r.distance))) · \(Int(r.expectedTravelTime / 60)) phút").font(.subheadline)
+                    Button { model.clearRoute() } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Xóa tuyến đường")
                 }
                 Spacer()
                 watchBadge

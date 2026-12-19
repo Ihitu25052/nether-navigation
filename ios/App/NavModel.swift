@@ -187,6 +187,16 @@ import UIKit
         applyKeepAwake()
     }
 
+    /// Forgets the planned route and destination (after Stop, or before choosing another place).
+    func clearRoute() {
+        if running { stop() }
+        destination = nil
+        mkRoute = nil
+        guidance = nil
+        destinationText = ""
+        error = nil
+    }
+
     /// Rides the route at 30 km/h without GPS: to try the watch and the turn alerts at home.
     func startDemo() {
         guard let g = guidance else { return }
