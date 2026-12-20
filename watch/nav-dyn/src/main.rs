@@ -264,6 +264,8 @@ mod device {
     }
 
     const FOOT_Y: i16 = 348;
+    /// MANEUVER distance unknown (Google's "toward ..." banner): no metres shown.
+    const NO_DIST: u32 = u32::MAX;
 
     /// A small turn arrow centred on (cx, cy): straight up, or a shaft up bending left/right (mode as arrow_mode),
     /// u-turn bends back down.
@@ -327,7 +329,7 @@ mod device {
             }
             let c = if self.stale { GREY } else { MINT };
             arrow(api, arrow_mode(self.kind), c);
-            distance(api, self.dist, if self.stale { GREY } else { WHITE });
+            if self.dist != NO_DIST { distance(api, self.dist, if self.stale { GREY } else { WHITE }); }
             center(api, 365, self.label().as_str(), WHITE);
             let road = core::str::from_utf8(&self.road[..self.road_len]).unwrap_or("");
             center(api, 401, road, MUTED);
@@ -526,7 +528,7 @@ mod device {
             if self.stale { banner(api); }
             let c = if self.stale { GREY } else { MINT };
             mini_arrow(api, 128, FOOT_Y + 44, arrow_mode(self.kind), self.kind == 7, c);
-            distance_at(api, 184, FOOT_Y + 10, self.dist, if self.stale { GREY } else { WHITE });
+            if self.dist != NO_DIST { distance_at(api, 184, FOOT_Y + 10, self.dist, if self.stale { GREY } else { WHITE }); }
         }
 
         fn header(&self, api: &Api) {

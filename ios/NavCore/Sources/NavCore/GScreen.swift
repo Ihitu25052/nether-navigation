@@ -74,6 +74,11 @@ public enum GScreen {
     }
 
     static func puck(_ c: (Int, Int, Int)) -> Bool { c.0 < 50 && c.1 > 60 && c.1 < 120 && c.2 > 235 }
+    /// The blue disc around the night marker (gscreen.py halo_mask).
+    static func halo(_ c: (Int, Int, Int)) -> Bool {
+        c.2 > 150 && c.2 - c.0 > 90 && c.1 < 125 && c.0 < 100 && c.2 - c.1 > 60
+    }
+    static let haloMin = 8000.0, haloSpread = 0.09
     static func white(_ c: (Int, Int, Int)) -> Bool { c.0 > 200 && c.1 > 200 && c.2 > 200 }
 
     static func scaled(_ v: Double, _ img: RGBAImage) -> Int { Int((v * Double(img.width) / refW).rounded()) }
@@ -202,6 +207,20 @@ public enum GScreen {
         }
         let k = Double(W) / refW
         if Double(n) >= 200 * k * k { return (sx / Double(n), sy / Double(n)) }
+        // night: the blue disc around the marker, where it is
+        sx = 0; sy = 0; n = 0
+        var sxx = 0.0, syy = 0.0
+        for y in top..<Int(Double(H) * 0.86) {
+            for x in Int(Double(W) * 0.15)..<Int(Double(W) * 0.85) where halo(img.rgb(x, y)) {
+                let fx = Double(x), fy = Double(y)
+                sx += fx; sy += fy; sxx += fx * fx; syy += fy * fy; n += 1
+            }
+        }
+        if Double(n) >= haloMin * k * k {
+            let c = Double(n), mx = sx / c, my = sy / c
+            let sd = ((sxx / c - mx * mx + syy / c - my * my) / 2).squareRoot()
+            if sd < haloSpread * Double(W) { return (mx, my) }
+        }
         return (Double(W) * puckAt.x, Double(H) * puckAt.y)
     }
 
@@ -220,6 +239,8 @@ public enum GScreen {
         for y in stride(from: top, to: min(bottom, H), by: 2) {
             for x in stride(from: 0, to: W, by: 2) where route(img.rgb(x, y)) {
                 count += 1
+                // not below the marker: the street-name bubble there has cyan edges (the route goes up)
+                if Double(y) > p.y + R { continue }
                 let d = (Double(x) - p.x) * (Double(x) - p.x) + (Double(y) - p.y) * (Double(y) - p.y)
                 if best == nil || d < best!.2 { best = (Double(x), Double(y), d) }
             }

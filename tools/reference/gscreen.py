@@ -73,6 +73,16 @@ def puck_mask(a):
     return (r < 50) & (g > 60) & (g < 120) & (b > 235)
 
 
+def halo_mask(a):
+    """The blue disc around the night marker (shown when the map is not following, e.g. standing)."""
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    return (b > 150) & (b - r > 90) & (g < 125) & (r < 100) & (b - g > 60)
+
+
+HALO_MIN = 8000    # disc pixels at REF_W
+HALO_SPREAD = 0.09  # the disc is compact: spread (std) under this fraction of the width
+
+
 def white_mask(a):
     return (a[..., 0] > 200) & (a[..., 1] > 200) & (a[..., 2] > 200)
 
@@ -199,6 +209,18 @@ def find_puck(a, top: int) -> tuple[float, float]:
     ys, xs = np.nonzero(m)
     if len(xs) >= 200 * (W / REF_W) ** 2:
         return float(xs.mean()), float(ys.mean())
+    # night: the blue disc around the marker, where it is (Google may not keep it at the fixed spot)
+    m = halo_mask(a)
+    m[:top] = False
+    m[int(H * 0.86):] = False
+    m[:, :int(W * 0.15)] = False
+    m[:, int(W * 0.85):] = False
+    ys, xs = np.nonzero(m)
+    if len(xs) >= HALO_MIN * (W / REF_W) ** 2:
+        mx, my = float(xs.mean()), float(ys.mean())
+        sd = math.sqrt(float(((xs - mx) ** 2).mean() + ((ys - my) ** 2).mean()) / 2)
+        if sd < HALO_SPREAD * W:
+            return mx, my
     return W * PUCK_AT[0], H * PUCK_AT[1]
 
 
@@ -237,7 +259,11 @@ def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tupl
     # start: nearest route pixel to the marker (the line may begin a little ahead of it)
     ys, xs = np.nonzero(m)
     d2 = (xs - puck[0]) ** 2 + (ys - puck[1]) ** 2
+    # not below the marker: the street-name bubble there has cyan edges (the route goes up)
+    d2 = np.where(ys > puck[1] + R, np.inf, d2)
     j = int(d2.argmin())
+    if not np.isfinite(d2[j]):
+        return []
     if d2[j] > (16 * R) ** 2:
         return []
     cur = (float(xs[j]), float(ys[j]))

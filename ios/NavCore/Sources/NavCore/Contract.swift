@@ -4,6 +4,9 @@ import Foundation
 // Every message: type u8, seq u16 LE, flags u8, payload; at most 128 bytes (ABI 1.1 channel limit).
 // The watch app (watch/nav_dyn.rs) answers each message with an ACK (0x81).
 
+/// MANEUVER without a distance (Google's "toward ..." banner): the watch hides the metres.
+public let noDist = UInt32.max
+
 public enum MsgType: UInt8 {
     case maneuver = 0x01, mapSeg = 0x02, alert = 0x03, status = 0x04, settings = 0x05, query = 0x06, roads = 0x07
     /// v0.2: OpenStreetMap roads in an anchor frame (once per anchor) and the anchor -> map transform.

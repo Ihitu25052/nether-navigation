@@ -89,6 +89,9 @@ public struct ScreenGuidance: Sendable {
     /// Speed (m/s) and time of the last fix, to move the rider on between GPS fixes.
     var riderSpeed = 0.0
     var riderAt = Date.distantPast
+    /// The GPS course of the last fix while riding: standing, Google keeps its map turned that way (the compass
+    /// only turns the marker), so the GPS-placed map keeps it too.
+    var movingCourse: Double?
     /// Place the downloaded map by GPS and course only (no fit to Google): the watch gets the base once and
     /// then only VIEW, and no Google roads.
     public var placeByGps = false
@@ -104,6 +107,7 @@ public struct ScreenGuidance: Sendable {
     public mutating func setRider(lat: Double, lon: Double, course: Double?, speed: Double? = nil, at: Date = Date()) {
         rider = (lat, lon, course ?? rider?.course ?? 0)
         riderSpeed = max(0, speed ?? 0)
+        if riderSpeed >= 1.5, let course { movingCourse = course }
         riderAt = at
     }
 
@@ -112,9 +116,10 @@ public struct ScreenGuidance: Sendable {
         guard let rider, let anchor = layer.anchor else { return nil }
         var p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
         let dt = min(2, max(0, now.timeIntervalSince(riderAt)))
-        let c = rider.course * .pi / 180
+        let deg = movingCourse ?? rider.course
+        let c = deg * .pi / 180
         p.x += riderSpeed * dt * sin(c); p.y += riderSpeed * dt * cos(c)
-        return Osm.guess(rider: p, courseDeg: rider.course)
+        return Osm.guess(rider: p, courseDeg: deg)
     }
 
     /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
@@ -204,7 +209,7 @@ public struct ScreenGuidance: Sendable {
                 out.append(try enc.alert(.arrive))
             }
         } else {
-            out.append(try enc.maneuver(kind, dist: UInt32(max(0, dist ?? 0)), road: road, newStep: isNew))
+            out.append(try enc.maneuver(kind, dist: dist.map { UInt32(max(0, $0)) } ?? noDist, road: road, newStep: isNew))
             if let d = dist, kind != .straight, let a = alerter.update(step: step, dist: d) {
                 out.append(try enc.alert(a))
             }

@@ -116,7 +116,7 @@ class ScreenGuidance:
                 out.append(self.enc.maneuver("arrive", 0, self.road, new_step=True))
                 out.append(self.enc.alert("arrive"))
         else:
-            out.append(self.enc.maneuver(self.kind, max(0, self.dist or 0), self.road, new_step=is_new))
+            out.append(self.enc.maneuver(self.kind, 0xFFFFFFFF if self.dist is None else max(0, self.dist), self.road, new_step=is_new))
             if self.dist is not None and self.kind != "straight":
                 a = self.alerter.update(self.step, self.dist)
                 if a:

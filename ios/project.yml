@@ -47,8 +47,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app
         PRODUCT_NAME: NetherNav
-        MARKETING_VERSION: "0.8.3"
-        CURRENT_PROJECT_VERSION: "27"
+        MARKETING_VERSION: "0.8.4"
+        CURRENT_PROJECT_VERSION: "28"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
@@ -77,8 +77,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.nethernav.app.broadcast
         PRODUCT_NAME: NetherNavBroadcast
-        MARKETING_VERSION: "0.8.3"
-        CURRENT_PROJECT_VERSION: "27"
+        MARKETING_VERSION: "0.8.4"
+        CURRENT_PROJECT_VERSION: "28"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
