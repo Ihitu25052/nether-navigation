@@ -171,6 +171,7 @@ struct SettingsView: View {
                             Text("Đồng hồ tự vẽ đường phố (OpenStreetMap) quanh xe, xoay theo hướng đi, tuyến Apple tô xanh. Dùng được cả với Chạy thử. Cần Nav v13 trên đồng hồ. Dữ liệu bản đồ © OpenStreetMap contributors.")
                                 .font(.footnote).foregroundStyle(.secondary)
                             LabeledContent("Bản đồ vector", value: model.vectorInfo)
+                            if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
                         }
                     }
                     if model.usesGoogleScreen {

@@ -325,6 +325,10 @@ import UIKit
                 fetchOsmIfNeeded(loc.coordinate)
             }
         }
+        // Apple source with the vector map: the roads around the phone are ready before a trip starts
+        if !usesGoogleScreen, usesVector, !demo, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
+            fetchOsmIfNeeded(loc.coordinate)
+        }
         guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
         feed(Fix(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, accuracy: loc.horizontalAccuracy,
                  speed: loc.speed >= 0 ? loc.speed : nil))
