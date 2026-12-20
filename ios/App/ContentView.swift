@@ -184,6 +184,7 @@ struct SettingsView: View {
                                             : model.blendFitted ? "Apple/OSM, khớp theo Google" : "Apple/OSM, đặt theo GPS")
                         } else {
                         Picker("Bản đồ trên đồng hồ", selection: $model.mapScale) {
+                            Text("Rất gần (100 m)").tag(100)
                             Text("Gần (300 m)").tag(300)
                             Text("Vừa (500 m)").tag(500)
                             Text("Xa (800 m)").tag(800)
