@@ -383,7 +383,7 @@ public enum Osm {
         /// (the way the rider goes), and standing sends the next one early.
         mutating func reanchor(lat: Double, lon: Double, courseDeg: Double? = nil, standing: Bool = false) -> Bool {
             guard !ways.isEmpty else { return false }
-            let c = courseDeg.map { Osm.ahead(lat: lat, lon: lon, courseDeg: $0, m: Osm.leadM) } ?? (lat, lon)
+            let c: (lat: Double, lon: Double) = courseDeg.map { Osm.ahead(lat: lat, lon: lon, courseDeg: $0, m: Osm.leadM) } ?? (lat: lat, lon: lon)
             if let a = anchor {
                 let p = Osm.enu(lat, lon, a.lat, a.lon), t = Osm.enu(c.lat, c.lon, a.lat, a.lon)
                 let due = courseDeg == nil ? hypot(p.x, p.y) > Osm.reanchorM
