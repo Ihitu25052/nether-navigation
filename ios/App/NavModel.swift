@@ -12,7 +12,7 @@ import UIKit
     @AppStorage("watchSound") var watchSound = true { didSet { sendSettings() } }
     /// "roads": roads drawn from Google + Apple/OSM; "screen": Google's map shrunk onto the watch.
     @AppStorage("mapStyle") var mapStyle = "screen" {
-        didSet { screenGuidance.useScreen = mapStyle != "roads"; screenGuidance.useBlend = mapStyle == "blend" }
+        didSet { applyMapStyle() }
     }
     @AppStorage("keepAwake") var keepAwake = true { didSet { applyKeepAwake() } }
     /// Connect to the watch when the app opens (it then reconnects on its own whenever the link drops).
@@ -151,8 +151,7 @@ import UIKit
         screenGuidance.alerter.preM = preM
         screenGuidance.alerter.nowM = nowM
         screenGuidance.mapScale = UInt16(clamping: mapScale)
-        screenGuidance.useScreen = mapStyle != "roads"
-        screenGuidance.useBlend = mapStyle == "blend"
+        applyMapStyle()
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
         if blendOn != screenGuidance.blended { blendOn = screenGuidance.blended }
@@ -284,10 +283,11 @@ import UIKit
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         location = loc
-        if usesGoogleScreen, osmRoads || mapStyle == "blend", loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
+        if usesGoogleScreen, osmRoads || mapStyle == "blend" || mapStyle == "gps", loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
             screenGuidance.setRider(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
                                     course: loc.course >= 0 && loc.speed > 1.5 ? loc.course
-                                        : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }))
+                                        : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }),
+                                    speed: loc.speed > 1.5 ? loc.speed : 0, at: loc.timestamp)
             fetchOsmIfNeeded(loc.coordinate)
         }
         guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
@@ -340,12 +340,20 @@ import UIKit
         return url
     }
 
+    /// "gps": Apple + OSM downloaded around the rider, sent to the watch once and moved by GPS.
+    private func applyMapStyle() {
+        screenGuidance.useScreen = mapStyle == "screen" || mapStyle == "blend"
+        screenGuidance.useBlend = mapStyle == "blend"
+        screenGuidance.placeByGps = mapStyle == "gps"
+    }
+
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
         guard mapStyle != "screen", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)
                 || (mapStyle == "blend" && screenGuidance.world == nil) else { return }
         osmFetching = true
         let blend = mapStyle == "blend"
+        let both = blend || mapStyle == "gps"
         let source = mapSource
         Task {
             defer { osmFetching = false }
@@ -353,7 +361,7 @@ import UIKit
             var notes: [String] = []
             // blend: Apple's picture plus OSM roads into one world map; roads: the chosen source only
             let world = blend ? Blend.WorldMap(lat0: c.latitude, lon0: c.longitude) : nil
-            if blend || source == "apple" {
+            if both || source == "apple" {
                 do {
                     ways += try await AppleSnapshot.roads(around: c, world: world)
                     notes.append("đã vẽ bản đồ Apple")
@@ -361,7 +369,7 @@ import UIKit
                     notes.append("Apple: \(error.localizedDescription)")
                 }
             }
-            if blend || source == "osm" {
+            if both || source == "osm" {
                 let (w, note) = await overpass(c)
                 ways += w
                 world?.addWays(w)

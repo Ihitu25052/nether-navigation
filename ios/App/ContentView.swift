@@ -170,6 +170,7 @@ struct SettingsView: View {
                             Text("Ảnh Google thu nhỏ").tag("screen")
                             Text("Apple + OSM khớp theo Google").tag("blend")
                             Text("Vẽ lại đường").tag("roads")
+                            Text("Bản đồ tải sẵn, đặt theo GPS").tag("gps")
                         }
                         if model.mapStyle == "screen" {
                             Text("Đồng hồ hiện chính bản đồ Google trên iPhone, thu nhỏ lại (4 màu: nền, toà nhà, đường, tuyến xanh), khoảng 1–2 lần mỗi giây.")
@@ -187,7 +188,14 @@ struct SettingsView: View {
                             Text("Vừa (500 m)").tag(500)
                             Text("Xa (800 m)").tag(800)
                         }
-                        Toggle("Bản đồ chi tiết", isOn: $model.osmRoads)
+                        if model.mapStyle == "gps" {
+                            Text("iPhone tải bản đồ Apple + OpenStreetMap quanh xe (khoảng 1,7 km) và gửi lên đồng hồ một lần, chỉ gửi lại khi xe ra khỏi vùng. Sau đó chỉ gửi vị trí và hướng đi để đồng hồ xoay, dịch bản đồ. Tuyến xanh, mũi tên và số mét vẫn lấy từ Google. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Đường đã có", value: "\(model.osmWays)")
+                            if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
+                        } else {
+                            Toggle("Bản đồ chi tiết", isOn: $model.osmRoads)
+                        }
                         }
                         if model.mapStyle == "roads" && model.osmRoads {
                             Picker("Nguồn vẽ bản đồ", selection: $model.mapSource) {

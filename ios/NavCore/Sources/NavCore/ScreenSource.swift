@@ -86,6 +86,12 @@ public struct ScreenGuidance: Sendable {
     /// OpenStreetMap roads (the app downloads them, see Osm.Layer.needsFetch).
     public var layer = Osm.Layer()
     public private(set) var rider: (lat: Double, lon: Double, course: Double)?
+    /// Speed (m/s) and time of the last fix, to move the rider on between GPS fixes.
+    var riderSpeed = 0.0
+    var riderAt = Date.distantPast
+    /// Place the downloaded map by GPS and course only (no fit to Google): the watch gets the base once and
+    /// then only VIEW, and no Google roads.
+    public var placeByGps = false
     var baseAt = Int.min / 2
     public private(set) var fit: Osm.Fit?
     /// Frames (30 s at 2 fps): the base again, in case the watch lost a part or restarted.
@@ -95,8 +101,20 @@ public struct ScreenGuidance: Sendable {
     public mutating func resendBase() { baseAt = Int.min / 2 }
 
     /// The phone's GPS fix; course nil when standing (the last one is kept).
-    public mutating func setRider(lat: Double, lon: Double, course: Double?) {
+    public mutating func setRider(lat: Double, lon: Double, course: Double?, speed: Double? = nil, at: Date = Date()) {
         rider = (lat, lon, course ?? rider?.course ?? 0)
+        riderSpeed = max(0, speed ?? 0)
+        riderAt = at
+    }
+
+    /// Anchor metres -> screen metres from GPS and course alone, the rider moved on by speed since the fix.
+    func gpsSim(now: Date = Date()) -> Osm.Sim? {
+        guard let rider, let anchor = layer.anchor else { return nil }
+        var p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
+        let dt = min(2, max(0, now.timeIntervalSince(riderAt)))
+        let c = rider.course * .pi / 180
+        p.x += riderSpeed * dt * sin(c); p.y += riderSpeed * dt * cos(c)
+        return Osm.guess(rider: p, courseDeg: rider.course)
     }
 
     /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
@@ -107,7 +125,7 @@ public struct ScreenGuidance: Sendable {
             out += try enc.osmBase(anchor: layer.anchorId, layer.base)
             baseAt = n
         }
-        guard let sim = fitNow(r, width: width) else {
+        guard let sim = placeByGps ? gpsSim() : fitNow(r, width: width) else {
             out.append(try enc.view(anchor: layer.anchorId, show: false))
             return (out, false)
         }
@@ -144,7 +162,7 @@ public struct ScreenGuidance: Sendable {
         // route, turn and metres still come from Google, so only the background can be off
         // only a fit to Google's own roads places the map well enough: GPS and course alone put it off by tens of
         // metres and degrees (a jumble on the watch, 2026-12-20), so without a fit the watch gets Google's picture
-        guard let sim = fitNow(r, width: width) else { blendFitted = false; return nil }
+        guard let sim = placeByGps ? gpsSim() : fitNow(r, width: width) else { blendFitted = false; return nil }
         blendFitted = true
         return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx)
     }
@@ -203,7 +221,7 @@ public struct ScreenGuidance: Sendable {
                 out += osmMsgs // VIEW before the map: the map's last part redraws with it
                 out += try enc.mapSegments(pts, scale: mapScale)
                 maps += 1
-                if maps % Self.roadsEvery == 1 {
+                if !placeByGps, maps % Self.roadsEvery == 1 {
                     var src = reading
                     if shown, let grid = layer.grid, let sim = layer.last { // only Google's roads that OSM lacks
                         src.roads = Osm.extras(reading, width: rep.width, metresPerPx: metresPerPx, grid: grid, sim: sim)

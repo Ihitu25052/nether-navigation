@@ -102,4 +102,17 @@ final class OsmTests: XCTestCase {
         XCTAssertFalse(second.contains(0x08))
         XCTAssertTrue(second.contains(0x09))
     }
+
+    /// Map placed by GPS: the road ahead (course east) goes up the watch, moved on by speed.
+    func testGpsPlacement() {
+        var g = ScreenGuidance()
+        g.layer.setWays([[(55.0, 37.0), (55.0, 37.01)]], lat: 55.0, lon: 37.0)
+        _ = g.layer.reanchor(lat: 55.0, lon: 37.0)
+        let t = Date()
+        g.setRider(lat: 55.0, lon: 37.0, course: 90, speed: 10, at: t)
+        let sim = g.gpsSim(now: t.addingTimeInterval(1))!
+        let ahead = sim.apply(100, 0) // 100 m east of the anchor
+        XCTAssertEqual(ahead.x, 0, accuracy: 0.5)
+        XCTAssertEqual(ahead.y, 90, accuracy: 0.5) // the rider moved 10 m on
+    }
 }
