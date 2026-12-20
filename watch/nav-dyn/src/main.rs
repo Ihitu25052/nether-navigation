@@ -118,6 +118,10 @@ mod device {
     const TILE_REACH_M: i32 = 2000;
     // vector map colours: alleys, streets, major roads (dark map, the route on top in cyan)
     const V_COLOURS: [u16; 3] = [0xedeb, 0x8411, 0x4229];
+    // v14, close in (scale <= 300 m): roads as bands with an outline, like a printed map. All outlines first, then all
+    // fills, so crossings join cleanly and every road keeps its edge (Master: roads must be told apart clearly).
+    const V_EDGE: [u16; 3] = [0xfd20, 0xd69a, 0x8c71]; // major orange, street light grey, alley grey
+    const V_FILL: [u16; 3] = [0x9a60, 0x52aa, 0x3186]; // brown-orange, mid grey, dark grey
     /// The map moves on by the rider's speed for at most this long after the phone's last frame.
     const GLIDE_MS: u32 = 1500;
     /// Redraw period while the map moves on (4 a second).
@@ -758,10 +762,21 @@ mod device {
                 (ME_X + xr * MAP_PX / s10, ME_Y - yf * MAP_PX / s10)
             };
             let sc = self.pose.5;
-            // road widths (half, px) by class at this scale
-            let halves: [i32; 3] = if sc <= 300 { [3, 2, 1] } else if sc <= 500 { [2, 1, 1] } else { [2, 1, 0] };
+            // road half widths (px) by class at this scale: major, street, alley
+            let halves: [i32; 3] = if sc <= 100 { [7, 5, 3] } else if sc <= 200 { [6, 4, 2] }
+                else if sc <= 300 { [5, 3, 2] } else if sc <= 500 { [2, 1, 1] } else { [2, 1, 0] };
+            let banded = sc <= 300;
             let reach = TILE_REACH_M * 10;
+            // banded: pass 0 outlines (full width), pass 1 fills (1-2 px narrower each side); else one solid pass
+            for pass in 0..(if banded { 2 } else { 1 }) {
             for cls in [2u8, 1, 0] {
+                let (half, colour) = if !banded { (halves[cls as usize], V_COLOURS[cls as usize]) }
+                    else if pass == 0 { (halves[cls as usize], V_EDGE[cls as usize]) }
+                    else {
+                        // the edge: 2 px on wide bands, 1 px on narrow ones
+                        let h = halves[cls as usize];
+                        (if h >= 5 { h - 2 } else { h - 1 }, V_FILL[cls as usize])
+                    };
                 for i in 0..self.nslots {
                     let (tx, ty, ver, len) = self.slots[i];
                     if ver == 0 { continue; }
@@ -781,7 +796,7 @@ mod device {
                                 x += d[k + 4 + 2 * j] as i8 as i32;
                                 y += d[k + 5 + 2 * j] as i8 as i32;
                                 let b = to_px(ox + x, oy + y);
-                                self.line_px(api, a, b, halves[cls as usize], V_COLOURS[cls as usize]);
+                                self.line_px(api, a, b, half, colour);
                                 a = b;
                             }
                         }
@@ -789,9 +804,14 @@ mod device {
                     }
                 }
             }
-            for i in 1..self.nroute {
-                let (a, b) = (self.route[i - 1], self.route[i]);
-                self.line_px(api, to_px(a.0, a.1), to_px(b.0, b.1), if sc <= 300 { 4 } else { 3 }, CYAN);
+            }
+            // the route: a black edge, then cyan, over every road
+            let rh = if sc <= 100 { 5 } else if sc <= 300 { 4 } else { 3 };
+            for (h, c) in [(rh + 1, BLACK), (rh, CYAN)] {
+                for i in 1..self.nroute {
+                    let (a, b) = (self.route[i - 1], self.route[i]);
+                    self.line_px(api, to_px(a.0, a.1), to_px(b.0, b.1), h, c);
+                }
             }
             // north on the rim
             let (nx, ny) = (MAP_CX - 188 * sn / 16384, MAP_CY - 188 * cs / 16384);

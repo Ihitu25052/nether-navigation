@@ -77,6 +77,9 @@ import UIKit
     private var vectorHasOsm = false
     private var vectorRoadsFromApple = false
     private var lastVectorFetch = Date.distantPast
+    /// OpenFreeMap: the tile URL template (from its TileJSON) and the roads of the z14 tiles already downloaded
+    private var ofmTemplate: String?
+    private var ofmTiles: [String: [Vector.Way]] = [:]
     private var lastGuide = ""
     private var lastGuideAt = Date.distantPast
     /// The instruction line last sent to the watch (shown in the app too).
@@ -540,9 +543,13 @@ import UIKit
     /// roads (all as streets) only when OSM cannot be reached. The same roads serve the crossing and route ahead.
     private func fetchVector(_ c: CLLocationCoordinate2D) async {
         lastVectorFetch = Date()
-        let (data, note0) = await overpassData(c)
-        var note = note0
-        var ways = data.flatMap { try? Vector.parseOverpassClassed($0) } ?? []
+        // OpenFreeMap tiles first (what G Navigation draws from; no key), Overpass when they fail, Apple last
+        var (ways, note, ofmOk) = await openFreeMapWays(c)
+        if !ofmOk {
+            let (data, note1) = await overpassData(c)
+            note += "; " + note1
+            ways = data.flatMap { try? Vector.parseOverpassClassed($0) } ?? []
+        }
         var fromApple = false
         if !ways.isEmpty {
             // OSM after an Apple fallback: Apple's traced roads would lie on top of the real ones (bundles of
@@ -560,6 +567,7 @@ import UIKit
             fromApple = true
             note += "; dùng đường Apple (kém chính xác, sẽ thử lại OSM)"
         }
+        if ofmOk { vectorHasOsm = true }
         guard !ways.isEmpty || vectorHasOsm else {
             osmFailedAt = Date()
             osmFit = "không có bản đồ: " + note
@@ -579,6 +587,53 @@ import UIKit
         }
         osmFit = note
         updateVectorInfo()
+    }
+
+    /// OpenFreeMap vector tiles (OpenMapTiles schema, z14) around c, from memory or the server; ok = every tile came.
+    private func openFreeMapWays(_ c: CLLocationCoordinate2D) async -> ([Vector.Way], String, Bool) {
+        do {
+            if ofmTemplate == nil {
+                var req = URLRequest(url: Mvt.tileJson)
+                req.timeoutInterval = 20
+                let (d, r) = try await URLSession.shared.data(for: req)
+                guard (r as? HTTPURLResponse)?.statusCode == 200, let t = Mvt.template(fromTileJson: d) else {
+                    return ([], "OpenFreeMap: không đọc được danh mục ô", false)
+                }
+                ofmTemplate = t
+            }
+            guard let t = ofmTemplate else { return ([], "OpenFreeMap: không có", false) }
+            var ways: [Vector.Way] = []
+            var n = 0, kb = 0
+            // tiles far behind are forgotten (memory), the ones around come from memory or the server
+            ofmTiles = ofmTiles.filter { key, _ in
+                let p = key.split(separator: "/").compactMap { Int($0) }
+                guard p.count == 2 else { return false }
+                let m = Mvt.latlon(Mvt.zoom, p[0], p[1], 1, 0.5, 0.5)
+                let d = Osm.enu(m.lat, m.lon, c.latitude, c.longitude)
+                return hypot(d.x, d.y) < 6000
+            }
+            for k in Mvt.tilesAround(lat: c.latitude, lon: c.longitude) {
+                let key = "\(k.x)/\(k.y)"
+                if let w = ofmTiles[key] { ways += w; continue }
+                guard let url = URL(string: Mvt.tileURL(t, z: Mvt.zoom, x: k.x, y: k.y)) else { continue }
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 30
+                let (d, r) = try await URLSession.shared.data(for: req)
+                let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else {
+                    if code == 404 { ofmTemplate = nil } // a new planet version: read the TileJSON again next time
+                    return ([], "OpenFreeMap: HTTP \(code)", false)
+                }
+                let w = try Mvt.decodeRoads(d, z: Mvt.zoom, x: k.x, y: k.y)
+                ofmTiles[key] = w
+                ways += w
+                n += 1
+                kb += d.count / 1024
+            }
+            return (ways, "OpenFreeMap \(ofmTiles.count) ô (mới \(n), \(kb) KB)", true)
+        } catch {
+            return ([], "OpenFreeMap: \(error.localizedDescription)", false)
+        }
     }
 
     /// The Overpass answer (JSON) for the roads around c, or nil and the reason when no server answers.
