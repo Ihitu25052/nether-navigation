@@ -59,6 +59,8 @@ import UIKit
     @Published private(set) var snapshotNote: String?
     /// The last picture the screen reader saw (PNG in the temporary folder), for "Xuất khung hình".
     @Published private(set) var lastFrame: URL?
+    /// What the fit knew for that picture (GPS, compass, Google's zoom, the fit), JSON beside it.
+    @Published private(set) var lastFrameInfo: URL?
     /// The watch shows the Apple/OSM picture (true) or Google's (false) in the blend style.
     @Published private(set) var blendOn = false
     @Published private(set) var blendFitted = false
@@ -100,7 +102,11 @@ import UIKit
         screen.onFrame = { [weak self] png in
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("khung_google_dang_doc.png")
             try? png.write(to: url)
-            Task { @MainActor in self?.lastFrame = url }
+            Task { @MainActor in
+                guard let self else { return }
+                self.lastFrame = url
+                self.lastFrameInfo = self.frameInfo()
+            }
         }
         screen.onReport = { [weak self] rep in
             Task { @MainActor in self?.feedScreen(rep) }
@@ -317,6 +323,23 @@ import UIKit
 
     /// Roads around the phone, from Apple Maps pictures or OpenStreetMap (Overpass API, free): once per ~600 m,
     /// retried after 30 s.
+    private func frameInfo() -> URL? {
+        let g = screenGuidance
+        var d: [String: Any] = ["metresPerPx": g.metresPerPx, "mapStyle": mapStyle, "ways": osmWays]
+        if let r = g.rider { d["rider"] = ["lat": r.lat, "lon": r.lon, "course": r.course] }
+        if let l = location { d["gps"] = ["lat": l.coordinate.latitude, "lon": l.coordinate.longitude,
+                                          "accuracy": l.horizontalAccuracy, "speed": l.speed, "course": l.course] }
+        if let h = lm.heading { d["heading"] = ["true": h.trueHeading, "magnetic": h.magneticHeading] }
+        if let f = g.fit { d["fit"] = ["ok": f.ok, "share": f.share, "inliers": f.inliers, "rms": f.rms,
+                                       "s": f.sim.s, "theta": f.sim.theta, "tx": f.sim.tx, "ty": f.sim.ty] }
+        if let a = g.layer.anchor { d["anchor"] = ["lat": a.lat, "lon": a.lon] }
+        guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys])
+        else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("khung_google_dang_doc.json")
+        try? data.write(to: url)
+        return url
+    }
+
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
         guard mapStyle != "screen", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)

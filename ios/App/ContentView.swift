@@ -251,7 +251,7 @@ struct SettingsView: View {
                 }
                 Section("Thử nghiệm") {
                     if let f = model.lastFrame {
-                        ShareLink(item: f) { Label("Xuất khung hình Google đang đọc", systemImage: "square.and.arrow.up") }
+                        ShareLink(items: [f] + (model.lastFrameInfo.map { [$0] } ?? [])) { Label("Xuất khung hình Google đang đọc", systemImage: "square.and.arrow.up") }
                     }
                     Button("Tạo ảnh bản đồ Apple ở vị trí này") { model.exportAppleSnapshots() }
                     if let n = model.snapshotNote { Text(n).font(.footnote) }
