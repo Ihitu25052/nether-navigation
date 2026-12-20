@@ -549,12 +549,17 @@ def estimate_scale(s: Screen, width_px: int, dist_m: int | None) -> float | None
 DEFAULT_M_PER_PX = 1.0
 
 
-def _frame(s: Screen, width_px: int, m_per_px: float, align: bool):
-    """Pixel -> contract metres around the puck, turned so the first ~40 m of route point up (see map_metres)."""
+def _frame(s: Screen, width_px: int, m_per_px: float, align: bool, angle: float | None = None):
+    """Pixel -> contract metres around the puck, turned so the first ~40 m of route point up (see map_metres).
+
+    angle (radians, clockwise from up) turns by that instead: with Google north-up it is the rider's course, so the
+    watch stays heading-up whatever Google shows."""
     k = m_per_px * REF_W / width_px
     px, py = s.puck
     c, sn = 1.0, 0.0
-    if align and s.route_px:
+    if angle is not None:
+        c, sn = math.cos(angle), math.sin(angle)
+    elif align and s.route_px:
         pts = [((x - px) * k, (py - y) * k) for x, y in s.route_px]
         ref = next((p for p in pts if math.hypot(*p) >= 40), pts[-1])
         ang = math.atan2(ref[0], ref[1])  # clockwise from up
@@ -566,7 +571,8 @@ def _frame(s: Screen, width_px: int, m_per_px: float, align: bool):
     return f
 
 
-def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, align: bool = True) -> list[tuple[int, int]]:
+def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, align: bool = True,
+               angle: float | None = None) -> list[tuple[int, int]]:
     """Route pixels -> contract metres (x right, y forward) around the puck.
 
     Google's view is heading-up, but its camera lags on bends and at the start (the night sample points the car
@@ -574,7 +580,7 @@ def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, ali
     m_per_px depends on Google's zoom, which the screen does not state: an estimate (see README)."""
     if not s.puck or not s.route_px:
         return []
-    f = _frame(s, width_px, m_per_px, align)
+    f = _frame(s, width_px, m_per_px, align, angle)
     pts = [f(x, y) for x, y in s.route_px]
     # Google's marker halo hides the first metres of the route: start the line at the rider
     if pts[0] != (0, 0) and math.hypot(*pts[0]) <= ROUTE_GAP_M:
@@ -583,14 +589,14 @@ def map_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, ali
 
 
 def road_metres(s: Screen, width_px: int, m_per_px: float = DEFAULT_M_PER_PX, scale_m: int = 300,
-                max_points: int = ROAD_POINTS) -> list[list[tuple[int, int]]]:
+                max_points: int = ROAD_POINTS, angle: float | None = None) -> list[list[tuple[int, int]]]:
     """Other roads in the route's frame: polylines cut to the watch's round map (scale_m metres = 200 px; a 205 px
     circle 67 px ahead of the rider), nearest first, max_points in all (separators not counted)."""
     if not s.puck or not s.roads_px:
         return []
     reach_m = ROAD_REACH_M * scale_m // 300
     ahead_m = ROAD_AHEAD_M * scale_m // 300
-    f = _frame(s, width_px, m_per_px, True)
+    f = _frame(s, width_px, m_per_px, True, angle)
     out, budget = [], max_points
     for ln in s.roads_px:
         cur: list[tuple[int, int]] = []

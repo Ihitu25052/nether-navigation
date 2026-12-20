@@ -21,6 +21,8 @@ GRID = 155          # cells per side: 465 px
 FIT_PX = 410        # Google's width spans this many watch pixels at zoom 1 (the map circle's diameter)
 ME = (233, 300)     # the rider on the watch
 CIRCLE = (233, 233, 205)
+CENTRE = (233, 233)  # the rider in a centred picture (Google north-up: map all around the marker, the watch turns it)
+CENTRED_BELOW = 0.66  # Google's marker above this fraction of the height: Google is not heading-up (north-up)
 SUB = 3             # samples per cell side
 ROUTE_MIN = 2       # of SUB*SUB samples: a cell is route with this many route samples,
 ROAD_MIN = 2        # road with this many road samples (Google's roads are about one cell wide),
@@ -66,8 +68,14 @@ def classes(a, top: int, bottom: int, day: bool) -> np.ndarray:
     return c
 
 
-def cells(a, puck, top: int, bottom: int, zoom: float = 1.0) -> np.ndarray:
-    """GRID x GRID classes. Watch pixel (X, Y) shows Google pixel puck + (X - ME) * W / (FIT_PX * zoom)."""
+def centred(puck_y: float, height: int) -> bool:
+    """Google keeps its marker low while heading-up (PUCK_AT 0.772) and mid-screen while north-up: then the picture
+    is centred on the rider so the watch can turn it any way (contract v0.4 MOTION)."""
+    return puck_y < height * CENTRED_BELOW
+
+
+def cells(a, puck, top: int, bottom: int, zoom: float = 1.0, me: tuple[int, int] = ME) -> np.ndarray:
+    """GRID x GRID classes. Watch pixel (X, Y) shows Google pixel puck + (X - me) * W / (FIT_PX * zoom)."""
     a = np.asarray(a)[..., :3].astype(np.int16)
     H, W = a.shape[:2]
     c = classes(a, top, bottom, g.is_day(a, top, bottom))
@@ -85,15 +93,15 @@ def cells(a, puck, top: int, bottom: int, zoom: float = 1.0) -> np.ndarray:
             for sj in range(SUB):
                 for si in range(SUB):
                     # sample at the centres of a SUB x SUB split of the cell, in 1/(2*SUB) watch pixels
-                    wx2 = (i * CELL * 2 * SUB + (2 * si + 1) * CELL) - ME[0] * 2 * SUB
-                    wy2 = (j * CELL * 2 * SUB + (2 * sj + 1) * CELL) - ME[1] * 2 * SUB
+                    wx2 = (i * CELL * 2 * SUB + (2 * si + 1) * CELL) - me[0] * 2 * SUB
+                    wy2 = (j * CELL * 2 * SUB + (2 * sj + 1) * CELL) - me[1] * 2 * SUB
                     gx = (px + wx2 * k // (2 * SUB)) >> 10
                     gy = (py + wy2 * k // (2 * SUB)) >> 10
                     if 0 <= gx < W and 0 <= gy < H:
                         n[c[gy, gx]] += 1
             if n[3] >= ROUTE_MIN:
                 out[j, i] = 3
-            elif (X - ME[0]) ** 2 + (Y - ME[1]) ** 2 <= HALO_PX * HALO_PX:
+            elif (X - me[0]) ** 2 + (Y - me[1]) ** 2 <= HALO_PX * HALO_PX:
                 out[j, i] = 1  # a plain grey disk, as Google's halo
             elif n[2] >= ROAD_MIN:
                 out[j, i] = 2
@@ -123,8 +131,9 @@ def decode(data: bytes) -> np.ndarray:
     return np.array(flat, np.uint8).reshape(GRID, GRID)
 
 
-def frame(img, s: g.Screen | None = None, zoom: float = 1.0) -> bytes | None:
-    """The coded picture of one Google frame, or None (no map on screen, or too long for the watch)."""
+def frame(img, s: g.Screen | None = None, zoom: float = 1.0, centre: bool | None = None) -> bytes | None:
+    """The coded picture of one Google frame, or None (no map on screen, or too long for the watch).
+    centre None: by where Google keeps its marker (centred())."""
     a = g.rgb(img)
     s = s or g.read(img)
     if not s.puck or not s.banner or s.banner.w < a.shape[1] * 0.85:
@@ -132,5 +141,7 @@ def frame(img, s: g.Screen | None = None, zoom: float = 1.0) -> bytes | None:
     H = a.shape[0]
     top = (s.chip or s.banner).y1 + 1 if s.banner else 0
     bottom = int(H * 0.86)
-    data = encode(cells(a, s.puck, top, bottom, zoom))
+    if centre is None:
+        centre = centred(s.puck[1], H)
+    data = encode(cells(a, s.puck, top, bottom, zoom, CENTRE if centre else ME))
     return data if len(data) <= MAX_BYTES else None

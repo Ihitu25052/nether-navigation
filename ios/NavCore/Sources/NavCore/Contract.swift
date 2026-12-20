@@ -13,6 +13,8 @@ public enum MsgType: UInt8 {
     case osmBase = 0x08, view = 0x09
     /// v0.3: Google's map shrunk onto the watch, run-length coded classes (Raster.swift).
     case screen = 0x0A
+    /// v0.4
+    case motion = 0x0B, junction = 0x0C
     case ack = 0x81
 }
 
@@ -101,6 +103,7 @@ public enum Contract {
     public static let osmPerMsg = 30
     /// 128 - 4 header - 4 screen header
     public static let screenPerMsg = 120
+    public static let maxBranches = 8
     /// Between two road lines.
     public static let penUp: (Int16, Int16) = (-32768, -32768)
 
@@ -247,6 +250,30 @@ public struct Encoder: Sendable {
             out.append(try msg(.roads, p))
         }
         return out
+    }
+
+    /// v0.4 (navcontract.motion): turn i16 (1/10 degree, clockwise: the picture's direction shown up), zoom u8 (1/16),
+    /// centred u8, speed u16 (cm/s), age u16 (ms), ppm u16 (picture pixels per metre, 1/256).
+    public mutating func motion(turnDdeg: Int, zoom16: Int, centred: Bool, speedCms: Int, ageMs: Int,
+                                ppm256: Int) throws -> Data {
+        var p: [UInt8] = []
+        p.le16(UInt16(bitPattern: Int16(clamping: turnDdeg)))
+        p.append(UInt8(Swift.max(1, Swift.min(255, zoom16))))
+        p.append(centred ? 1 : 0)
+        for v in [speedCms, ageMs, ppm256] { p.le16(UInt16(Swift.max(0, Swift.min(65535, v)))) }
+        return try msg(.motion, p)
+    }
+
+    /// v0.4 (navcontract.junction): id u8 (0 hides the junction view), dist u16, n u8, exit u8, n x i16 angles
+    /// (degrees clockwise from straight ahead).
+    public mutating func junction(id: UInt8, dist: Int, angles: [Int], exit: Int) throws -> Data {
+        let a = angles.prefix(Contract.maxBranches)
+        var p: [UInt8] = [id]
+        p.le16(UInt16(Swift.max(0, Swift.min(65535, dist))))
+        p.append(UInt8(a.count))
+        p.append(UInt8(clamping: exit))
+        for v in a { p.le16(UInt16(bitPattern: Int16(clamping: v))) }
+        return try msg(.junction, p)
     }
 
     public mutating func alert(_ pattern: AlertPattern) throws -> Data {

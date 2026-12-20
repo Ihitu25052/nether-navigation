@@ -116,6 +116,26 @@ public actor KSession: Channel {
         return (r[r.startIndex + 1], r[r.startIndex + 2])
     }
 
+    /// Several messages to the running app back to back, then their replies in order (the stub answers each MSG
+    /// frame in turn; the app's inbox holds 4). Nether Nav change: a reply per message is one link round trip, so
+    /// a burst of 3 moves about twice the bytes. Statuses in order; nothing is retried here.
+    public func sendBurst(_ msgs: [Data]) async throws -> [Status] {
+        await frames.drain()
+        for m in msgs { try await link.write(Uuid.cmdWrite, frame(c2: Cmd.msg, payload: Data([0xFF]) + m, key: key)) }
+        var out: [Status] = []
+        let deadline = ContinuousClock.now + .seconds(6)
+        while out.count < msgs.count {
+            let left = deadline - ContinuousClock.now
+            guard left > .zero, let (got, body) = await frames.next(timeout: left) else {
+                throw WireError.timeout("no reply to a MSG burst")
+            }
+            if got == Cmd.msg | 0xA000, let plain = WatchWire.open(key, body) {
+                out.append(Status(rawValue: plain.first ?? 0xFF) ?? .invalid)
+            }
+        }
+        return out
+    }
+
     /// One message to the running app; FULL and PAUSED are retried for `wait`.
     public func send(_ data: Data) async throws {
         let deadline = ContinuousClock.now + .seconds(10)

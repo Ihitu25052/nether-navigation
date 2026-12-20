@@ -29,6 +29,10 @@ final class GoldenTests: XCTestCase {
         let lines = (c["road_lines"] as! [[[Int]]]).map { $0.map { ($0[0], $0[1]) } }
         for (i, m) in try e.roads(lines, scale: 300).enumerated() { got.append(("roads_\(i)", m)) }
         got.append(("roads_clear", try e.roads([], scale: 300)[0]))
+        got.append(("motion", try e.motion(turnDdeg: -1234, zoom16: 24, centred: true, speedCms: 1150, ageMs: 420,
+                                           ppm256: 98)))
+        got.append(("junction", try e.junction(id: 7, dist: 180, angles: [-92, 0, 88, 145], exit: 2)))
+        got.append(("junction_clear", try e.junction(id: 0, dist: 0, angles: [], exit: 0)))
         let want = (c["vectors"] as! [[String]]).map { ($0[0], $0[1]) }
         XCTAssertEqual(got.map(\.0), want.map(\.0))
         for (g, w) in zip(got, want) { XCTAssertEqual(hex(g.1), w.1, g.0) }

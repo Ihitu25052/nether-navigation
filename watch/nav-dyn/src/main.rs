@@ -1,5 +1,7 @@
 //! Nether Navigation — nav-dyn (Stage 04A R01, gate G06; v0.1 adds other roads on the mini map, v0.2 the
-//! OpenStreetMap layer, v0.3 Google's shrunk map (SCREEN), turn beeps, buzzing until the turn (paused when standing).
+//! OpenStreetMap layer, v0.3 Google's shrunk map (SCREEN), turn beeps, buzzing until the turn (paused when standing),
+//! v0.4 (app 0.9) the picture turned/zoomed by the phone's MOTION, the map moved on between frames by the rider's
+//! speed, the junction view near a turn (JUNCTION), a countdown bar, the arrow centred when there are no metres.
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -50,6 +52,9 @@ mod device {
     const SCR_GRID: i32 = 155;
     static mut SCR_IN: [u8; MAX_SCREEN] = [0; MAX_SCREEN];
     static mut SCR: [u8; MAX_SCREEN] = [0; MAX_SCREEN];
+    /// The picture decoded, 2 bits a cell (4 cells a byte), row by row: sampled when the picture is turned/zoomed.
+    const SCR_CELLS: usize = (SCR_GRID * SCR_GRID) as usize;
+    static mut SCR_DEC: [u8; SCR_CELLS / 4 + 1] = [0; SCR_CELLS / 4 + 1];
     // classes 1 other, 2 road, 3 route (0 = background, black)
     // Turn beep: 2 kHz at 16 kHz (8 samples a period), 90 ms, with a short fade at both ends. Filled at start; the
     // loader reads PCM only from statics.
@@ -75,6 +80,34 @@ mod device {
     const T_OSM_BASE: u8 = 0x08; // contract v0.2
     const T_VIEW: u8 = 0x09; // contract v0.2
     const T_SCREEN: u8 = 0x0A; // contract v0.3
+    const T_MOTION: u8 = 0x0B; // contract v0.4
+    const T_JUNCTION: u8 = 0x0C; // contract v0.4
+    const MAX_BRANCHES: usize = 8;
+    /// The map moves on by the rider's speed for at most this long after the phone's last frame.
+    const GLIDE_MS: u32 = 1500;
+    /// Redraw period while the map moves on (4 a second).
+    const GLIDE_STEP_MS: u32 = 250;
+    /// The junction view shows from this many metres to the turn.
+    const JUNCTION_M: u32 = 150;
+    /// The countdown bar runs over the last this many metres.
+    const BAR_M: u32 = 200;
+    /// sin of 0..=90 degrees in 1/16384
+    const SIN_DEG: [i32; 91] = [0, 286, 572, 857, 1143, 1428, 1713, 1997, 2280, 2563, 2845, 3126, 3406, 3686, 3964,
+        4240, 4516, 4790, 5063, 5334, 5604, 5872, 6138, 6402, 6664, 6924, 7182, 7438, 7692, 7943, 8192, 8438, 8682,
+        8923, 9162, 9397, 9630, 9860, 10087, 10311, 10531, 10749, 10963, 11174, 11381, 11585, 11786, 11982, 12176,
+        12365, 12551, 12733, 12911, 13085, 13255, 13421, 13583, 13741, 13894, 14044, 14189, 14330, 14466, 14598,
+        14726, 14849, 14968, 15082, 15191, 15296, 15396, 15491, 15582, 15668, 15749, 15826, 15897, 15964, 16026,
+        16083, 16135, 16182, 16225, 16262, 16294, 16322, 16344, 16362, 16374, 16382, 16384];
+
+    /// (sin, cos) of a whole number of degrees, in 1/16384.
+    pub fn sin_cos(deg: i32) -> (i32, i32) {
+        let d = deg.rem_euclid(360);
+        let s = |a: i32| -> i32 {
+            match a { 0..=90 => SIN_DEG[a as usize], 91..=180 => SIN_DEG[(180 - a) as usize],
+                      181..=270 => -SIN_DEG[(a - 180) as usize], _ => -SIN_DEG[(360 - a) as usize] }
+        };
+        (s(d), s((d + 90).rem_euclid(360)))
+    }
     const T_ACK: u8 = 0x81;
 
     const LABELS: [&str; 10] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
@@ -142,6 +175,22 @@ mod device {
         scr_in_len: usize,
         scr_len: usize,
         scr_ms: u32,
+        // v0.4 MOTION: the picture's turn (1/10 degree), zoom (1/16), centred, the rider's speed (cm/s), the
+        // picture's pixels per metre (1/256), and when the phone saw it (ms, the watch's clock)
+        turn_dd: i32,
+        zoom16: i32,
+        centred: bool,
+        speed_cms: i32,
+        ppm256: i32,
+        seen_ms: u32,
+        // v0.4 JUNCTION
+        j_id: u8,
+        j_n: usize,
+        j_exit: usize,
+        j_angles: [i16; MAX_BRANCHES],
+        j_ms: u32,
+        drawn_ms: u32,
+        glide: i32, // decimetres, set by draw()
         scale_m: u16,
         vibrate_on: bool,
         stale: bool,
@@ -337,7 +386,20 @@ mod device {
 
         fn map_xy(&self, p: (i16, i16)) -> (i32, i32) {
             let s = self.scale_m.max(1) as i32;
-            (ME_X + p.0 as i32 * MAP_PX / s, ME_Y - p.1 as i32 * MAP_PX / s)
+            let g = self.glide;
+            (ME_X + p.0 as i32 * MAP_PX / s, ME_Y - (p.1 as i32 * 10 - g) * MAP_PX / (s * 10))
+        }
+
+        /// Decimetres the rider rode on since the phone saw this map (the map moves down by that).
+        fn glide_dm(&self, api: &Api) -> i32 {
+            if self.speed_cms < 100 || self.stale { return 0; }
+            let dt = api.now().wrapping_sub(self.seen_ms).min(GLIDE_MS) as i32;
+            self.speed_cms * dt / 10000
+        }
+
+        fn gliding(&self, api: &Api) -> bool {
+            self.mode > 0 && self.speed_cms >= 100 && !self.stale
+                && api.now().wrapping_sub(self.seen_ms) < GLIDE_MS + GLIDE_STEP_MS
         }
 
         fn segment_px(&self, api: &Api, (x0, y0): (i32, i32), (x1, y1): (i32, i32), half: i32, c: u16) {
@@ -362,7 +424,7 @@ mod device {
             let mx = ((a * x - b * y) >> 12) + ux;
             let my = ((b * x + a * y) >> 12) + uy;
             let s = self.scale_m.max(1) as i32;
-            (ME_X + mx * MAP_PX / s, ME_Y - my * MAP_PX / s)
+            (ME_X + mx * MAP_PX / s, ME_Y - (my * 10 - self.glide) * MAP_PX / (s * 10))
         }
 
         /// Every road segment on the screen in pixels (OSM/Apple base, Google roads, then the route), with
@@ -397,8 +459,10 @@ mod device {
             self.scr_len > 0 && !self.stale && api.now().wrapping_sub(self.scr_ms) < ROADS_MS
         }
 
-        /// Google's shrunk map: one rect per run of cells.
+        /// Google's shrunk map: one rect per run of cells; turned, zoomed or moved on through the decoded cells.
         fn draw_screen(&self, api: &Api) {
+            let plain = self.turn_dd == 0 && self.zoom16 == 16 && !self.centred && self.glide == 0;
+            if !plain { return self.draw_screen_turned(api); }
             let (mut x, mut y) = (0i32, 0i32);
             for &b in &self.scr[..self.scr_len] {
                 let (v, n) = ((b >> 6) as usize, (b & 63) as i32 + 1);
@@ -413,7 +477,97 @@ mod device {
             self.footer(api);
         }
 
+        fn rider_spot(&self) -> (i32, i32) { if self.centred { (MAP_CX, MAP_CY) } else { (ME_X, ME_Y) } }
+
+        /// Watch pixel (X, Y) shows picture pixel S + R(turn) (X - D, Y - D + glide) / zoom, D the rider on the
+        /// watch and S the rider in the picture (the same spot): the phone's angle is the picture's direction
+        /// shown straight up (contract v0.4 MOTION).
+        fn draw_screen_turned(&self, api: &Api) {
+            let dec: &[u8] = unsafe { &*&raw const SCR_DEC };
+            let (sn, cs) = sin_cos((self.turn_dd + if self.turn_dd >= 0 { 5 } else { -5 }) / 10);
+            let (dx0, dy0) = self.rider_spot();
+            let z = self.zoom16.max(1);
+            // picture pixels the rider moved on: glide (dm) * ppm/256 * zoom/16 / 10, in watch pixels
+            let m = self.glide * self.ppm256 * z / (256 * 16 * 10);
+            let r2 = (MAP_R2 as i32 - 1).max(0);
+            for j in 0..SCR_GRID {
+                let y = j * SCR_CELL + SCR_CELL / 2;
+                let (mut run_v, mut run_x) = (0u8, 0i32);
+                for i in 0..=SCR_GRID {
+                    let x = i * SCR_CELL + SCR_CELL / 2;
+                    let mut v = 0u8;
+                    let (ex, ey) = (x - MAP_CX, y - MAP_CY);
+                    if i < SCR_GRID && ex * ex + ey * ey <= r2 {
+                        let (dx, dy) = (x - dx0, y - dy0 - m);
+                        let gx = (dx * cs - dy * sn) * 16 / z;
+                        let gy = (dx * sn + dy * cs) * 16 / z;
+                        let px = dx0 + (gx >> 14);
+                        let py = dy0 + (gy >> 14);
+                        if px >= 0 && py >= 0 {
+                            // the cell and its right and lower neighbours, the highest class wins (route, road,
+                            // other): a turned one-cell road would otherwise come out dotted
+                            let (ci, cj) = (px / SCR_CELL, py / SCR_CELL);
+                            for (di, dj) in [(0, 0), (1, 0), (0, 1)] {
+                                let (a, b) = (ci + di, cj + dj);
+                                if a < SCR_GRID && b < SCR_GRID {
+                                    let k = (b * SCR_GRID + a) as usize;
+                                    v = v.max((dec[k / 4] >> ((k % 4) * 2)) & 3);
+                                }
+                            }
+                        }
+                    }
+                    if v != run_v || i == SCR_GRID {
+                        if run_v != 0 {
+                            api.rect((run_x * SCR_CELL) as i16, (j * SCR_CELL) as i16, ((i - run_x) * SCR_CELL) as u16,
+                                     SCR_CELL as u16, SCR_COLOURS[run_v as usize]);
+                        }
+                        run_v = v;
+                        run_x = i;
+                    }
+                }
+            }
+            let (rx, ry) = self.rider_spot();
+            for i in 0..16i16 { api.rect(rx as i16 - i / 2, ry as i16 - 8 + i, (i + 1) as u16, 1, WHITE); }
+            self.footer(api);
+        }
+
+        fn junction_fresh(&self, api: &Api) -> bool {
+            self.j_id != 0 && self.j_n > 0 && !self.stale && self.dist != NO_DIST && self.dist <= JUNCTION_M
+                && api.now().wrapping_sub(self.j_ms) < ROADS_MS * 2
+        }
+
+        /// The crossing alone (contract v0.4 JUNCTION): the road the rider comes on from the bottom, every branch,
+        /// the one to take in the route colour with a head, the rider placed by the metres left.
+        fn draw_junction(&self, api: &Api) {
+            const NX: i32 = 233;
+            const NY: i32 = 175;
+            const ARM: i32 = 150;
+            const BACK: i32 = 160; // px for JUNCTION_M metres
+            let ry = NY + (self.dist.min(JUNCTION_M) as i32) * BACK / JUNCTION_M as i32;
+            self.segment_px(api, (NX, NY + BACK + 20), (NX, NY), 6, ROAD);
+            for k in 0..self.j_n {
+                if k == self.j_exit { continue; }
+                let (sn, cs) = sin_cos(self.j_angles[k] as i32);
+                self.segment_px(api, (NX, NY), (NX + ARM * sn / 16384, NY - ARM * cs / 16384), 6, ROAD);
+            }
+            let c = CYAN;
+            self.segment_px(api, (NX, ry), (NX, NY), 5, c);
+            if self.j_exit < self.j_n {
+                let (sn, cs) = sin_cos(self.j_angles[self.j_exit] as i32);
+                let (ex, ey) = (NX + ARM * sn / 16384, NY - ARM * cs / 16384);
+                self.segment_px(api, (NX, NY), (ex, ey), 5, c);
+                // a head at the end: two short strokes back at +-140 degrees
+                for side in [-1i32, 1] {
+                    let (s2, c2) = sin_cos(self.j_angles[self.j_exit] as i32 + side * 150);
+                    self.segment_px(api, (ex, ey), (ex + 34 * s2 / 16384, ey - 34 * c2 / 16384), 5, c);
+                }
+            }
+            for i in 0..16i16 { api.rect(NX as i16 - i / 2, ry as i16 - 8 + i, (i + 1) as u16, 1, WHITE); }
+            self.footer(api);
+        }
+
         fn draw_map(&self, api: &Api, rings: bool) {
+            if self.junction_fresh(api) { return self.draw_junction(api); }
             if self.screen_fresh(api) { return self.draw_screen(api); }
             let c = if self.stale { GREY } else { CYAN };
             if rings { self.draw_rings(api); }
@@ -525,9 +679,18 @@ mod device {
                 api.rect(233 - half, y, (2 * half) as u16, 1, BLACK);
             }
             api.rect(0, FOOT_Y, 466, 2, MUTED);
+            // countdown: the line above the band turns into a green bar that shrinks to the turn (Master, 0.9)
+            if !self.stale && self.dist != NO_DIST && self.dist <= BAR_M && self.kind != 0 {
+                let dy = (FOOT_Y - 233) as i32;
+                let half = isqrt((233 * 233 - dy * dy) as i64) as i32;
+                let w = (2 * half * self.dist as i32 / BAR_M as i32).max(6);
+                api.rect((233 - w / 2) as i16, FOOT_Y - 3, w as u16, 8, MINT);
+            }
             if self.stale { banner(api); }
             let c = if self.stale { GREY } else { MINT };
-            mini_arrow(api, 128, FOOT_Y + 44, arrow_mode(self.kind), self.kind == 7, c);
+            // no metres (Google's "toward ..." banner): the arrow alone, in the middle (Master, 0.9)
+            let ax = if self.dist == NO_DIST { 233 } else { 128 };
+            mini_arrow(api, ax, FOOT_Y + 44, arrow_mode(self.kind), self.kind == 7, c);
             if self.dist != NO_DIST { distance_at(api, 184, FOOT_Y + 10, self.dist, if self.stale { GREY } else { WHITE }); }
         }
 
@@ -540,7 +703,24 @@ mod device {
             center(api, 380, self.label().as_str(), MUTED);
         }
 
-        fn draw(&self, api: &Api) {
+        /// The decoded picture for draw_screen_turned (2 bits a cell).
+        fn decode_screen(&mut self) {
+            let dec: &mut [u8] = unsafe { &mut *&raw mut SCR_DEC };
+            dec.fill(0);
+            let mut k = 0usize;
+            for &b in &self.scr[..self.scr_len] {
+                let (v, n) = (b >> 6, (b & 63) as usize + 1);
+                if v != 0 {
+                    for c in k..(k + n).min(SCR_CELLS) { dec[c / 4] |= v << ((c % 4) * 2); }
+                }
+                k += n;
+                if k >= SCR_CELLS { break; }
+            }
+        }
+
+        fn draw(&mut self, api: &Api) {
+            self.glide = if self.gliding(api) { self.glide_dm(api) } else { 0 };
+            self.drawn_ms = api.now();
             api.rect(0, 0, api.width, api.height, BLACK);
             if !self.have_maneuver {
                 center(api, 200, "NETHER NAV", MUTED);
@@ -742,6 +922,7 @@ mod device {
                         self.scr[..self.scr_in_len].copy_from_slice(&self.scr_in[..self.scr_in_len]);
                         self.scr_len = self.scr_in_len;
                         self.scr_ms = api.now();
+                        self.decode_screen();
                         return self.mode > 0;
                     }
                     false
@@ -751,6 +932,23 @@ mod device {
                                  le16(body, 6) as i16 as i32, le16(body, 8) as i16 as i32);
                     self.view_ms = api.now();
                     false // the map that follows redraws
+                }
+                T_MOTION if body.len() >= 10 => {
+                    self.turn_dd = le16(body, 0) as i16 as i32;
+                    self.zoom16 = (body[2] as i32).max(1);
+                    self.centred = body[3] != 0;
+                    self.speed_cms = le16(body, 4) as i32;
+                    self.seen_ms = api.now().wrapping_sub(le16(body, 6) as u32);
+                    self.ppm256 = le16(body, 8) as i32;
+                    false // the picture or map that follows redraws
+                }
+                T_JUNCTION if body.len() >= 5 => {
+                    self.j_id = body[0];
+                    self.j_n = (body[3] as usize).min(MAX_BRANCHES).min((body.len() - 5) / 2);
+                    self.j_exit = body[4] as usize;
+                    for k in 0..self.j_n { self.j_angles[k] = le16(body, 5 + 2 * k) as i16; }
+                    self.j_ms = api.now();
+                    self.mode > 0 && self.dist != NO_DIST && self.dist <= JUNCTION_M
                 }
                 T_ALERT if !body.is_empty() => { self.alert(api, body[0]); false }
                 T_STATUS if body.len() >= 7 => {
@@ -802,6 +1000,8 @@ mod device {
             view: (0, false, 4096, 0, 0, 0), view_ms: 0,
             scr_in: unsafe { &mut *&raw mut SCR_IN }, scr: unsafe { &mut *&raw mut SCR },
             scr_frame: 0, scr_part: 0, scr_in_len: 0, scr_len: 0, scr_ms: 0,
+            turn_dd: 0, zoom16: 16, centred: false, speed_cms: 0, ppm256: 0, seen_ms: 0,
+            j_id: 0, j_n: 0, j_exit: 0, j_angles: [0; MAX_BRANCHES], j_ms: 0, drawn_ms: 0, glide: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), mode: 0,
             played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0, buzz_from: None, buzz_paused: false, moved_ms: 0, sound_on: true, audio: 0,
         };
@@ -815,7 +1015,8 @@ mod device {
         let mut buf = [0u8; MSG_MAX];
         loop {
             let motor_wait = nav.motor_tick(api);
-            let wait = motor_wait.unwrap_or(500).min(500);
+            let gliding = nav.gliding(api);
+            let wait = motor_wait.unwrap_or(500).min(if gliding { GLIDE_STEP_MS } else { 500 });
             let event = api.event(wait);
             let mut redraw = false;
             match event.map(|e| e.kind) {
@@ -857,6 +1058,8 @@ mod device {
                 nav.motor_off(api);
                 redraw = true;
             }
+            // the rider rides on between the phone's frames: move the map a few times a second
+            if gliding && api.now().wrapping_sub(nav.drawn_ms) >= GLIDE_STEP_MS { redraw = true; }
             if redraw { nav.draw(api); }
         }
     }

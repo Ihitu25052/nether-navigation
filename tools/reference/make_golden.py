@@ -39,6 +39,9 @@ def contract():
     for i, m in enumerate(e.roads(lines, 300)):
         v.append((f"roads_{i}", m))
     v.append(("roads_clear", e.roads([], 300)[0]))
+    v.append(("motion", e.motion(-1234, 24, True, 1150, 420, 98)))
+    v.append(("junction", e.junction(7, 180, [-92, 0, 88, 145], 2)))
+    v.append(("junction_clear", e.junction(0, 0, [], 0)))
     ack = bytes.fromhex("81") + bytes(range(1, 21))
     a = nc.parse_ack(ack)
     return {"vectors": [[n, m.hex()] for n, m in v], "map_points": pts, "road_lines": lines,

@@ -325,11 +325,16 @@ public enum GScreen {
 
     /// Route pixels -> contract metres (x right, y forward), turned so the first ~40 m point straight up.
     /// Pixel -> contract metres around the puck, turned so the first ~40 m of route point up (gscreen._frame).
-    static func frame(_ s: ScreenReading, width: Int, metresPerPx: Double, align: Bool) -> ((Int, Int) -> (Int, Int))? {
+    /// angle (radians, clockwise from up) turns by that instead: with Google north-up, the rider's course.
+    static func frame(_ s: ScreenReading, width: Int, metresPerPx: Double, align: Bool,
+                      angle: Double? = nil) -> ((Int, Int) -> (Int, Int))? {
         guard let p = s.puck else { return nil }
         let k = metresPerPx * refW / Double(width)
         var c = 1.0, sn = 0.0
-        if align, !s.route.isEmpty {
+        if let angle {
+            c = cos(angle)
+            sn = sin(angle)
+        } else if align, !s.route.isEmpty {
             let pts = s.route.map { ((Double($0.x) - p.x) * k, (p.y - Double($0.y)) * k) }
             let ref = pts.first { hypot($0.0, $0.1) >= 40 } ?? pts[pts.count - 1]
             let ang = atan2(ref.0, ref.1)
@@ -343,8 +348,9 @@ public enum GScreen {
     }
 
     public static func mapMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
-                                 align: Bool = true) -> [(Int, Int)] {
-        guard !s.route.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: align) else { return [] }
+                                 align: Bool = true, angle: Double? = nil) -> [(Int, Int)] {
+        guard !s.route.isEmpty,
+              let f = frame(s, width: width, metresPerPx: metresPerPx, align: align, angle: angle) else { return [] }
         var pts = s.route.map { f($0.x, $0.y) }
         // Google's marker halo hides the first metres of the route: start the line at the rider
         if pts[0] != (0, 0) && hypot(Double(pts[0].0), Double(pts[0].1)) <= routeGapM { pts.insert((0, 0), at: 0) }
@@ -353,9 +359,11 @@ public enum GScreen {
 
     /// Other roads in the route's frame: cut to reachM around the rider, nearest first, maxPoints in all.
     public static func roadMetres(_ s: ScreenReading, width: Int, metresPerPx: Double = defaultMetresPerPx,
-                                  scaleM: Int = 300, maxPoints: Int = roadPoints) -> [[(Int, Int)]] {
+                                  scaleM: Int = 300, maxPoints: Int = roadPoints,
+                                  angle: Double? = nil) -> [[(Int, Int)]] {
         let reachM = roadReachM * scaleM / 300, aheadM = roadAheadM * scaleM / 300
-        guard !s.roads.isEmpty, let f = frame(s, width: width, metresPerPx: metresPerPx, align: true) else { return [] }
+        guard !s.roads.isEmpty,
+              let f = frame(s, width: width, metresPerPx: metresPerPx, align: true, angle: angle) else { return [] }
         var out: [[(Int, Int)]] = []
         for ln in s.roads {
             var cur: [(Int, Int)] = []

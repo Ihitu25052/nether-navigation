@@ -4,7 +4,10 @@ import Foundation
 /// Twin of tools/reference/raster.py (see there for the layout); integer maths so both give the same bytes.
 public enum Raster {
     public static let cell = 3, grid = 155, fitPx = 410
-    static let me = (x: 233, y: 300)
+    public static let me = (x: 233, y: 300)
+    /// The rider in a centred picture (Google north-up: map all around the marker, the watch turns it).
+    public static let centre = (x: 233, y: 233)
+    static let centredBelow = 0.66
     static let circle = (x: 233, y: 233, r: 205)
     static let sub = 3, routeMin = 2, roadMin = 2, otherMin = 5, bgDiff = 36, haloPx = 30
     static let fillMax = 150, fillMin = 180
@@ -32,8 +35,12 @@ public enum Raster {
     }
 
     /// grid x grid classes, row by row. Watch pixel (X, Y) shows Google pixel puck + (X - me) * W / (fitPx * zoom).
+    /// Google keeps its marker low while heading-up and mid-screen while north-up: then the picture is centred on
+    /// the rider so the watch can turn it any way (contract v0.4 MOTION). raster.centred.
+    public static func centred(puckY: Double, height: Int) -> Bool { puckY < Double(height) * centredBelow }
+
     public static func cells(_ img: RGBAImage, puck: (x: Double, y: Double), top: Int, bottom: Int,
-                             zoom: Double = 1) -> [UInt8] {
+                             zoom: Double = 1, me: (x: Int, y: Int) = Raster.me) -> [UInt8] {
         let W = img.width, H = img.height
         let day = GScreen.isDay(img, top: top, bottom: bottom)
         let bg = background(img, top: top, bottom: bottom)
@@ -97,12 +104,15 @@ public enum Raster {
     }
 
     /// The coded picture of one frame, or nil (no marker, or too long for the watch).
-    public static func frame(_ img: RGBAImage, reading s: ScreenReading, zoom: Double = 1) -> [UInt8]? {
+    /// centre nil: by where Google keeps its marker (centred(puckY:height:)).
+    public static func frame(_ img: RGBAImage, reading s: ScreenReading, zoom: Double = 1,
+                             centre: Bool? = nil) -> [UInt8]? {
         // no banner, or a small one: Google is not full screen (app switcher, picture in picture)
         guard let p = s.puck, let b = s.banner, Double(b.w) >= Double(img.width) * 0.85 else { return nil }
         let top = (s.chip ?? s.banner).map { $0.y1 + 1 } ?? 0
         let bottom = Int(Double(img.height) * 0.86)
-        let data = encode(cells(img, puck: p, top: top, bottom: bottom, zoom: zoom))
+        let c = centre ?? centred(puckY: p.y, height: img.height)
+        let data = encode(cells(img, puck: p, top: top, bottom: bottom, zoom: zoom, me: c ? Raster.centre : Raster.me))
         return data.count <= maxBytes ? data : nil
     }
 }

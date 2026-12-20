@@ -3,7 +3,8 @@ import NavCore
 import WatchWire
 
 /// Sends contract messages to nav-dyn on the watch over the ABI 1.4 K-session (needs the SDK loader on the watch)
-/// and reads its ACKs. Messages go one at a time, in order; if the watch falls behind, old map frames are dropped.
+/// and reads its ACKs. Messages go up to 3 at a time, turns and metres first; if the watch falls behind, old map
+/// frames are dropped.
 @MainActor final class WatchLink: ObservableObject {
     enum State: Equatable { case off, connecting, ready, failed(String) }
 
@@ -116,31 +117,64 @@ import WatchWire
         // every picture short on a slow link, and the watch would never show one)
         let isScreen: (Data) -> Bool = { $0.first == MsgType.screen.rawValue }
         var msgs = msgs
-        if queue.contains(where: isScreen) { msgs.removeAll(where: isScreen) }
+        if queue.contains(where: isScreen) {
+            msgs.removeAll(where: isScreen)
+            msgs.removeAll { $0.first == MsgType.motion.rawValue } // it goes with the picture that is skipped
+        }
         guard !msgs.isEmpty else { return }
-        queue += msgs
+        // turns, metres, alerts, status and the crossing jump the queue: a picture on its way must not hold back
+        // the distance (0.9; the watch keeps each kind's parts apart, so they may come between a picture's parts)
+        let urgent = msgs.filter(Self.isUrgent)
+        let rest = msgs.filter { !Self.isUrgent($0) }
+        let at = queue.firstIndex { !Self.isUrgent($0) } ?? queue.endIndex
+        queue.insert(contentsOf: urgent, at: at)
+        queue += rest
         // a backlog only happens when the link is slow: keep turns, alerts, status and the picture, drop stale map
         // and road frames
         let isMap: (Data) -> Bool = { $0.first == MsgType.mapSeg.rawValue || $0.first == MsgType.roads.rawValue }
         if queue.filter({ !isScreen($0) }).count > 12 {
-            queue = queue.filter { !isMap($0) } + msgs.filter(isMap)
+            queue = queue.filter { !isMap($0) } + rest.filter(isMap)
         }
         pump()
     }
+
+    static func isUrgent(_ m: Data) -> Bool {
+        guard let t = m.first else { return false }
+        return [MsgType.maneuver, .alert, .status, .settings, .junction].map(\.rawValue).contains(t)
+    }
+
+    /// Up to this many messages go back to back before their replies (the watch's inbox holds 4).
+    static let burst = 3
+    /// After the watch said FULL or PAUSED: one at a time until then.
+    private var singleUntil = Date.distantPast
 
     private func pump() {
         guard !pumping, let s = session else { return }
         pumping = true
         Task {
-            while let m = queue.first {
-                queue.removeFirst()
+            while !queue.isEmpty {
+                let n = Date() < singleUntil ? 1 : min(Self.burst, queue.count)
+                let batch = Array(queue.prefix(n))
+                queue.removeFirst(n)
                 do {
-                    try await s.send(m)
-                    sent += 1
-                    if m.count >= 7, m[0] == MsgType.screen.rawValue, m[5] + 1 == m[6] { pictures += 1 }
-                    if !appOpen {
-                        appOpen = true
-                        onAppReturned?()
+                    if n == 1 {
+                        try await s.send(batch[0])
+                        delivered(batch[0])
+                    } else {
+                        let st = try await s.sendBurst(batch)
+                        for (m, r) in zip(batch, st) {
+                            switch r {
+                            case .ok:
+                                delivered(m)
+                            case .noApp:
+                                throw WireError.noApp
+                            default:
+                                // the watch's inbox was full: this one again, alone, and slower for a while
+                                singleUntil = Date().addingTimeInterval(3)
+                                try await s.send(m)
+                                delivered(m)
+                            }
+                        }
                     }
                 } catch WireError.noApp {
                     // Nav closed on the watch: keep the link, drop this backlog, try again with the next message
@@ -151,6 +185,15 @@ import WatchWire
                 }
             }
             pumping = false
+        }
+    }
+
+    private func delivered(_ m: Data) {
+        sent += 1
+        if m.count >= 7, m[0] == MsgType.screen.rawValue, m[5] + 1 == m[6] { pictures += 1 }
+        if !appOpen {
+            appOpen = true
+            onAppReturned?()
         }
     }
 
