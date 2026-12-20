@@ -258,6 +258,50 @@ mod device {
         }
     }
 
+    const FOOT_Y: i16 = 348;
+
+    /// A small turn arrow centred on (cx, cy): straight up, or a shaft up bending left/right (mode as arrow_mode),
+    /// u-turn bends back down.
+    fn mini_arrow(api: &Api, cx: i16, cy: i16, mode: usize, uturn: bool, c: u16) {
+        if mode == 1 {
+            api.rect(cx - 6, cy - 12, 12, 46, c);
+            for i in 0..22i16 { api.rect(cx - i, cy - 34 + i, (2 * i + 1) as u16, 1, c); }
+            return;
+        }
+        let s: i16 = if mode == 0 { -1 } else { 1 };
+        // shaft up from the bottom to the bend
+        api.rect(cx - 6 - s * 12, cy - 8, 12, 42, c);
+        // across to the head
+        let (x0, x1) = if uturn { (cx - 16, cx + 16) } else if s > 0 { (cx - 18, cx + 10) } else { (cx - 10, cx + 18) };
+        api.rect(x0, cy - 14, (x1 - x0) as u16, 12, c);
+        if uturn {
+            // back down on the other side, head pointing down
+            api.rect(cx + s * 4 - 6 + s * 6, cy - 14, 12, 34, c);
+            for i in 0..18i16 { api.rect(cx + s * 10 - i, cy + 38 - i, (2 * i + 1) as u16, 1, c); }
+            return;
+        }
+        // head pointing left or right
+        for i in 0..22i16 {
+            let x = if s > 0 { cx + 31 - i } else { cx - 31 + i };
+            api.rect(x, cy - 8 - i, 1, (2 * i + 1) as u16, c);
+        }
+    }
+
+    /// Big metres (the 7-segment digits), left edge at x, top at y; km with one decimal from 1000 m.
+    fn distance_at(api: &Api, x0: i16, y: i16, d: u32, color: u16) {
+        let (n, km) = distance_parts(d);
+        let count: i16 = if n >= 100 { 3 } else if n >= 10 || km { 2 } else { 1 };
+        let mut x = x0;
+        let mut div = 10u32.pow(count as u32 - 1);
+        for i in 0..count {
+            if km && i == count - 1 { api.rect(x, y + 56, 6, 6, color); x += 12; }
+            digit(api, x, y, n / div, color);
+            x += 48;
+            if div > 1 { div /= 10; }
+        }
+        api.text(x, y + 44, if km { "km" } else { "m" }, MUTED);
+    }
+
     fn banner(api: &Api) {
         api.rect(133, 36, 200, 40, RED);
         center(api, 48, "NO DATA", BLACK);
@@ -359,9 +403,7 @@ mod device {
                 if x >= SCR_GRID { x = 0; y += 1; }
             }
             self.rider(api);
-            api.rect(113, 88, 240, 32, BLACK);
-            api.rect(73, 374, 320, 26, BLACK);
-            self.header(api);
+            self.footer(api);
         }
 
         fn draw_map(&self, api: &Api, rings: bool) {
@@ -375,7 +417,7 @@ mod device {
             });
             if rings { self.ring_labels(api); }
             self.rider(api);
-            self.header(api);
+            self.footer(api);
         }
 
         /// Rings ME..d metres for the nice distances that fit the round map at the current scale.
@@ -464,6 +506,22 @@ mod device {
             }
             self.rider(api);
             self.header(api);
+        }
+
+        /// Map views: a black band at the bottom with a big turn arrow on the left and big metres on the right
+        /// (Master, 2026-12-20: the label was too small; the distance must be readable at a glance).
+        fn footer(&self, api: &Api) {
+            for y in FOOT_Y..440i16 {
+                // the band follows the round screen
+                let dy = (y - 233) as i32;
+                let half = isqrt((233 * 233 - dy * dy).max(0) as i64) as i16;
+                api.rect(233 - half, y, (2 * half) as u16, 1, BLACK);
+            }
+            api.rect(0, FOOT_Y, 466, 2, MUTED);
+            if self.stale { banner(api); }
+            let c = if self.stale { GREY } else { MINT };
+            mini_arrow(api, 128, FOOT_Y + 44, arrow_mode(self.kind), self.kind == 7, c);
+            distance_at(api, 184, FOOT_Y + 10, self.dist, if self.stale { GREY } else { WHITE });
         }
 
         fn header(&self, api: &Api) {
