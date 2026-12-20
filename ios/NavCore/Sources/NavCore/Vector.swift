@@ -62,8 +62,8 @@ public enum Vector {
     }
 
     /// FNV-1a 32 folded to 1...255 (0 = an empty slot).
-    static let tracedMinM = 40.0
-    static let tracedTolM = 6.0
+    public static let tracedMinM = 40.0
+    public static let tracedTolM = 6.0
 
     /// Roads traced from a map picture (Apple fallback): stubs shorter than minM (the tracer's spurs) dropped,
     /// zigzags of the 20 m tracing cells straightened; the points kept are original ones.
