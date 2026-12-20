@@ -149,7 +149,7 @@ public struct ScreenGuidance: Sendable {
     /// Auto zoom: closer to the turn, closer in (metres across 200 px of the watch).
     public static func autoScale(dist: Int?) -> UInt16 {
         guard let d = dist else { return 500 }
-        return d < 80 ? 120 : d < 150 ? 200 : d < 250 ? 300 : d < 450 ? 500 : 800
+        return d < 80 ? 120 : d < 150 ? 200 : d < 250 ? 300 : 500 // at most 500 m (Master, 2026-12-20)
     }
 
     /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
