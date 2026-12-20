@@ -133,6 +133,22 @@ class Messages(unittest.TestCase):
         b = bytes([0x82, 2, 2]) + struct.pack("<hhB", -1, 3, 17) + struct.pack("<hhB", 0, 0, 0)
         self.assertEqual(nc.parse_tiles_held(b), (2, [(-1, 3, 17), (0, 0, 0)]))
 
+    def test_clean_traced(self):
+        lat0, lon0 = 55.85, 37.65
+        m = 1 / 111195.0
+        k = m / math.cos(math.radians(lat0))
+        zig = [(lat0 + (2 if i % 2 else -2) * m, lon0 + 10 * i * k) for i in range(11)]  # 100 m, +-2 m wobble
+        stub = [(lat0, lon0), (lat0 + 20 * m, lon0)]                                    # 20 m spur
+        bend = [(lat0, lon0), (lat0 + 50 * m, lon0), (lat0 + 50 * m, lon0 + 50 * k)]    # a real corner stays
+        out = v.clean_traced([zig, stub, bend])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0], [zig[0], zig[-1]])
+        self.assertEqual(out[1], bend)
+
+    def test_auto_scale(self):
+        self.assertEqual([v.auto_scale(d) for d in (None, 10, 49, 50, 99, 100, 149, 200, 260)],
+                         [500, 60, 60, 100, 100, 200, 200, 300, 500])
+
     def test_fnv8(self):
         self.assertEqual(v.fnv8(b""), v.fnv8(b"") or 1)
         self.assertNotEqual(v.fnv8(b"abc"), 0)

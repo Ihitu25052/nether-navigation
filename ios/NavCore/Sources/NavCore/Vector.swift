@@ -12,7 +12,7 @@ public enum Vector {
     public static let tileBytes = 8192
     static let recMax = 115
     static let recPoints = (recMax - 6) / 2 + 1
-    static let simplifyM = 2.0
+    static let simplifyM = 1.0 // the watch zooms in to 60 m across 200 px (4 px a metre)
     static let keepM = 5000.0
     static let leadM = 300.0
     public static let routeMax = 108
@@ -62,6 +62,36 @@ public enum Vector {
     }
 
     /// FNV-1a 32 folded to 1...255 (0 = an empty slot).
+    static let tracedMinM = 40.0
+    static let tracedTolM = 6.0
+
+    /// Roads traced from a map picture (Apple fallback): stubs shorter than minM (the tracer's spurs) dropped,
+    /// zigzags of the 20 m tracing cells straightened; the points kept are original ones.
+    public static func cleanTraced(_ ways: [[(lat: Double, lon: Double)]], minM: Double = tracedMinM,
+                                   tolM: Double = tracedTolM) -> [[(lat: Double, lon: Double)]] {
+        var out: [[(lat: Double, lon: Double)]] = []
+        for w in ways where w.count >= 2 {
+            let xy = w.map { Osm.enu($0.lat, $0.lon, w[0].lat, w[0].lon) }
+            var len = 0.0
+            for i in 1..<xy.count { len += hypot(xy[i].x - xy[i - 1].x, xy[i].y - xy[i - 1].y) }
+            if len < minM { continue }
+            var kept: [(lat: Double, lon: Double)] = []
+            var i = 0
+            for p in Osm.dp(xy, tolM) {
+                while xy[i].x != p.x || xy[i].y != p.y { i += 1 }
+                kept.append(w[i])
+            }
+            out.append(kept)
+        }
+        return out
+    }
+
+    /// Vector map auto zoom (metres across 200 px): close in at the turn, where crossings are dense.
+    public static func autoScale(dist: Int?) -> Int {
+        guard let d = dist else { return 500 }
+        return d < 50 ? 60 : d < 100 ? 100 : d < 150 ? 200 : d < 250 ? 300 : 500
+    }
+
     public static func fnv8(_ data: [UInt8]) -> UInt8 {
         var h: UInt32 = 0x811C_9DC5
         for b in data { h = (h ^ UInt32(b)) &* 0x0100_0193 }
@@ -275,6 +305,13 @@ public enum Vector {
         public mutating func setOrigin(lat: Double, lon: Double) {
             origin = (lat, lon)
             org = org % 255 + 1
+            lines = []
+            keys = []
+            cache = [:]
+        }
+
+        /// Forget every road but keep the trip frame (tiles get new versions, so the watch is sent them again).
+        public mutating func clearRoads() {
             lines = []
             keys = []
             cache = [:]

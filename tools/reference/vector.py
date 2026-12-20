@@ -21,7 +21,7 @@ TILE_M = 1024
 TILE_BYTES = 8192          # one watch slot
 REC_MAX = 115              # 128 - 4 header - 9 tile header
 REC_POINTS = (REC_MAX - 6) // 2 + 1   # 55
-SIMPLIFY_M = 2.0
+SIMPLIFY_M = 1.0         # 1 m: the watch zooms in to 60 m across 200 px (4 px a metre)
 KEEP_M = 5000.0            # downloaded roads farther than this from the newest download are forgotten
 LEAD_M = 300.0             # tiles are chosen around the point this far ahead of a moving rider
 ROUTE_MAX = 108            # watch buffer: 4 messages of 27 points
@@ -53,6 +53,36 @@ def parse_overpass_classed(js: dict) -> list[tuple[int, list[tuple[float, float]
         if el.get("type") == "way" and len(pts) >= 2:
             out.append((classify((el.get("tags") or {}).get("highway")), pts))
     return out
+
+
+TRACED_MIN_M = 40.0        # roads traced from a map picture (Apple fallback): shorter pieces are tracer spurs
+TRACED_TOL_M = 6.0         # and their zigzag (20 m tracing cells) is straightened this much
+
+
+def clean_traced(ways: list[list[tuple[float, float]]], min_m: float = TRACED_MIN_M,
+                 tol_m: float = TRACED_TOL_M) -> list[list[tuple[float, float]]]:
+    """Roads traced from a map picture: short stubs dropped, zigzags straightened (points kept are original ones)."""
+    out = []
+    for w in ways:
+        if len(w) < 2:
+            continue
+        xy = [osm.enu(a, b, w[0][0], w[0][1]) for a, b in w]
+        if sum(math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip(xy, xy[1:])) < min_m:
+            continue
+        kept, i = [], 0
+        for p in osm._dp(xy, tol_m):
+            while xy[i] != p:
+                i += 1
+            kept.append(w[i])
+        out.append(kept)
+    return out
+
+
+def auto_scale(dist: int | None) -> int:
+    """Vector map auto zoom (metres across 200 px): close in at the turn, where crossings are dense."""
+    if dist is None:
+        return 500
+    return 60 if dist < 50 else 100 if dist < 100 else 200 if dist < 150 else 300 if dist < 250 else 500
 
 
 def fnv8(data: bytes) -> int:
@@ -238,6 +268,10 @@ class World:
     def set_origin(self, lat: float, lon: float):
         self.origin = (lat, lon)
         self.org = self.org % 255 + 1
+        self.lines, self.keys, self.cache = [], set(), {}
+
+    def clear_roads(self):
+        """Forget every road but keep the trip frame (tiles get new versions, so the watch is sent them again)."""
         self.lines, self.keys, self.cache = [], set(), {}
 
     def add_ways(self, ways, lat: float, lon: float):

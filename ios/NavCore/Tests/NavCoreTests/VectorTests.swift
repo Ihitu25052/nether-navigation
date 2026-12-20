@@ -94,4 +94,21 @@ final class VectorTests: XCTestCase {
         XCTAssertFalse(decoded.isEmpty)
         XCTAssertThrowsError(try TilesHeld(Data([0x81, 1, 1])))
     }
+
+    func testAutoScale() {
+        XCTAssertEqual([nil, 10, 49, 50, 99, 100, 149, 200, 260].map { Vector.autoScale(dist: $0) },
+                       [500, 60, 60, 100, 100, 200, 200, 300, 500])
+    }
+
+    func testCleanTraced() {
+        let lat0 = 55.85, lon0 = 37.65, m = 1 / 111195.0, k = m / cos(lat0 * .pi / 180)
+        let zig = (0...10).map { i in (lat: lat0 + (i % 2 == 1 ? 2 : -2) * m, lon: lon0 + 10 * Double(i) * k) }
+        let stub = [(lat: lat0, lon: lon0), (lat: lat0 + 20 * m, lon: lon0)]
+        let bend = [(lat: lat0, lon: lon0), (lat: lat0 + 50 * m, lon: lon0), (lat: lat0 + 50 * m, lon: lon0 + 50 * k)]
+        let out = Vector.cleanTraced([zig, stub, bend])
+        XCTAssertEqual(out.count, 2)
+        XCTAssertEqual(out[0].map(\.lat), [zig[0].lat, zig[10].lat])
+        XCTAssertEqual(out[0].map(\.lon), [zig[0].lon, zig[10].lon])
+        XCTAssertEqual(out[1].map(\.lat), bend.map(\.lat))
+    }
 }

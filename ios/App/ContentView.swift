@@ -209,13 +209,14 @@ struct SettingsView: View {
                         }
                         Picker("Thu phóng bản đồ đồng hồ", selection: $model.mapScale) {
                             Text("Tự động").tag(0)
+                            Text("Sát (60 m)").tag(60)
                             Text("Rất gần (100 m)").tag(100)
                             Text("Gần (300 m)").tag(300)
                             Text("Vừa (500 m)").tag(500)
                             Text("Xa (800 m)").tag(800)
                         }
                         if model.mapScale == 0 {
-                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (tối đa 500 m), càng gần càng phóng to (tới 120 m).")
+                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (tối đa 500 m), càng gần càng phóng to (tới 120 m; bản đồ vector tới 60 m khi còn dưới 50 m).")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Toggle("Google Maps đang để hướng Bắc", isOn: $model.googleNorthUp)

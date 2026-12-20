@@ -71,6 +71,10 @@ import UIKit
     @Published private(set) var blendOn = false
     @Published private(set) var blendFitted = false
     private var osmFailedAt = Date.distantPast
+    /// vector map: the trip's roads came from OSM / from Apple's picture (fallback), when the last download ran
+    private var vectorHasOsm = false
+    private var vectorRoadsFromApple = false
+    private var lastVectorFetch = Date.distantPast
     /// 1.0 vector map: the trip frame, the tiles and what the watch holds.
     private var vector = Vector.Session()
     private var lastPose = Date.distantPast
@@ -184,7 +188,8 @@ import UIKit
         }
         guard !msgs.isEmpty else { return }
         if usesVector, let loc = location {
-            msgs += vectorMessages(at: loc, route: screenGuidance.routeAhead, scale: Int(screenGuidance.scaleUsed))
+            msgs += vectorMessages(at: loc, route: screenGuidance.routeAhead,
+                                   scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
         }
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
@@ -400,7 +405,17 @@ import UIKit
             out.append(q)
         }
         let v = speed ?? max(0, loc.speed)
-        if let c = course { vectorCourse = c } else if loc.course >= 0, v > 1.5 { vectorCourse = loc.course }
+        // moving: the GPS course; standing: the compass (GPS course is -1 or stale then, which turned the map round)
+        if let c = course {
+            vectorCourse = c
+        } else if loc.course >= 0, v > 1.5 {
+            vectorCourse = loc.course
+        } else if let h = lm.heading, h.headingAccuracy >= 0 {
+            let c = h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading
+            // small compass wobble is not passed on, so the standing map stays still
+            let d = abs(((c - (vectorCourse ?? c + 180)) + 540).truncatingRemainder(dividingBy: 360) - 180)
+            if d >= 4 { vectorCourse = c }
+        }
         let w = vector.world
         let p = w.xy(loc.coordinate.latitude, loc.coordinate.longitude)
         let age = Int(max(0, min(5, Date().timeIntervalSince(loc.timestamp))) * 1000)
@@ -427,14 +442,15 @@ import UIKit
         let loc = CLLocation(coordinate: CLLocationCoordinate2D(latitude: fix.lat, longitude: fix.lon), altitude: 0,
                              horizontalAccuracy: fix.accuracy, verticalAccuracy: -1, course: course,
                              speed: fix.speed ?? 0, timestamp: Date())
-        return vectorMessages(at: loc, route: route, scale: Int(ScreenGuidance.autoScale(dist: distM)), course: course,
+        return vectorMessages(at: loc, route: route, scale: mapScale == 0 ? Vector.autoScale(dist: distM) : mapScale, course: course,
                               speed: fix.speed)
     }
 
     private func updateVectorInfo() {
         let held = vector.slots.map { s in "\(s.filter { $0.ver != 0 }.count)/\(s.count) ô trên đồng hồ" }
             ?? (vector.world.origin == nil ? "đang tải bản đồ" : "đồng hồ chưa trả lời (cần Nav v13)")
-        let info = "\(held) · đã gửi \(vector.tilesSent) ô · \(vector.world.lines.count) đường"
+        let src = vectorRoadsFromApple ? " (Apple)" : vectorHasOsm ? " (OSM)" : ""
+        let info = "\(held) · đã gửi \(vector.tilesSent) ô · \(vector.world.lines.count) đường\(src)"
         if info != vectorInfo { vectorInfo = info }
     }
 
@@ -451,7 +467,8 @@ import UIKit
             || usesVector
         guard wanted, !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)
-                || (mapStyle == "blend" && screenGuidance.world == nil) else { return }
+                || (mapStyle == "blend" && screenGuidance.world == nil)
+                || (usesVector && vectorRoadsFromApple && Date().timeIntervalSince(lastVectorFetch) > 60) else { return }
         osmFetching = true
         let blend = mapStyle == "blend"
         let both = blend || mapStyle == "gps"
@@ -498,16 +515,28 @@ import UIKit
     /// 1.0 vector map: OpenStreetMap roads with their kind (major road, street, alley) into the trip frame; Apple's
     /// roads (all as streets) only when OSM cannot be reached. The same roads serve the crossing and route ahead.
     private func fetchVector(_ c: CLLocationCoordinate2D) async {
+        lastVectorFetch = Date()
         let (data, note0) = await overpassData(c)
         var note = note0
         var ways = data.flatMap { try? Vector.parseOverpassClassed($0) } ?? []
-        if ways.isEmpty {
-            if let a = try? await AppleSnapshot.roads(around: c, world: nil), !a.isEmpty {
-                ways = a.map { (cls: 1, pts: $0) }
-                note += "; dùng đường Apple"
+        var fromApple = false
+        if !ways.isEmpty {
+            // OSM after an Apple fallback: Apple's traced roads would lie on top of the real ones (bundles of
+            // lines at 100 m), so the trip keeps OSM only
+            if vectorRoadsFromApple {
+                vector.world.clearRoads()
+                vectorRoadsFromApple = false
             }
+            vectorHasOsm = true
+        } else if vectorHasOsm {
+            // OSM failed this time but the trip already has OSM roads: no Apple roads on top of them
+            note += "; giữ đường OSM đã có"
+        } else if let a = try? await AppleSnapshot.roads(around: c, world: nil), !a.isEmpty {
+            ways = Vector.cleanTraced(a).map { (cls: 1, pts: $0) }
+            fromApple = true
+            note += "; dùng đường Apple (kém chính xác, sẽ thử lại OSM)"
         }
-        guard !ways.isEmpty else {
+        guard !ways.isEmpty || vectorHasOsm else {
             osmFailedAt = Date()
             osmFit = "không có bản đồ: " + note
             return
@@ -516,10 +545,14 @@ import UIKit
         if vector.world.origin != nil, vector.world.distance(lat: c.latitude, lon: c.longitude) > 20000 {
             vector.world.setOrigin(lat: c.latitude, lon: c.longitude)
             vector.forget()
+            vectorHasOsm = !fromApple && !ways.isEmpty
         }
-        vector.world.addWays(ways, lat: c.latitude, lon: c.longitude)
-        screenGuidance.layer.setWays(ways.map(\.pts), lat: c.latitude, lon: c.longitude)
-        osmWays = ways.count
+        if fromApple { vectorRoadsFromApple = true }
+        if !ways.isEmpty {
+            vector.world.addWays(ways, lat: c.latitude, lon: c.longitude)
+            screenGuidance.layer.setWays(ways.map(\.pts), lat: c.latitude, lon: c.longitude)
+            osmWays = ways.count
+        }
         osmFit = note
         updateVectorInfo()
     }
