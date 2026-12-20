@@ -72,12 +72,13 @@ class WorldMap:
 
 
 def compose(google: bytes, world: WorldMap, sim: osm.Sim, anchor: tuple[float, float], m_per_px: float,
-            zoom: float = 1.0) -> bytes:
+            zoom: float = 1.0, me: tuple[int, int] = R.ME) -> bytes:
     """The watch picture: world classes seen through Google's view, Google's route on top.
 
     google: raster.frame of this Google frame (its route cells, and its roads where the world has none);
     sim: anchor metres -> Google screen metres (osm.fit); anchor: (lat, lon) of the fit's frame;
-    m_per_px: Google metres per reference pixel (gscreen.estimate_scale)."""
+    m_per_px: Google metres per reference pixel (gscreen.estimate_scale); me: the rider in the picture (raster.CENTRE
+    for a centred one)."""
     gc = R.decode(google)
     inv = osm._inverse(sim)
     ae, an = osm.enu(anchor[0], anchor[1], world.lat0, world.lon0)
@@ -99,7 +100,7 @@ def compose(google: bytes, world: WorldMap, sim: osm.Sim, anchor: tuple[float, f
                 for si in range(R.SUB):
                     wx = i * R.CELL + (2 * si + 1) * R.CELL / (2 * R.SUB)
                     wy = j * R.CELL + (2 * sj + 1) * R.CELL / (2 * R.SUB)
-                    e, n = inv.apply((wx - R.ME[0]) * mpw, (R.ME[1] - wy) * mpw)
+                    e, n = inv.apply((wx - me[0]) * mpw, (me[1] - wy) * mpw)
                     cnt[world.at(e + ae, n + an)] += 1
             v = 2 if cnt[2] >= ROAD_MIN else 1 if cnt[1] * 2 >= R.SUB * R.SUB else 0
             out[j, i] = 2 if (v == 0 and gv == 2) else v

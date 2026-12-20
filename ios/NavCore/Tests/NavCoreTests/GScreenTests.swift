@@ -44,6 +44,14 @@ final class GScreenTests: XCTestCase {
             XCTAssertLessThan(hypot(Double(last.x - pyLast[0]), Double(last.y - pyLast[1])), 25, c.name)
             let m = GScreen.mapMetres(s, width: c.image.width)
             XCTAssertGreaterThan(m.last!.1, 50, c.name) // ahead of the rider
+            // Google north-up: turned by the course instead (east course: what was right of the rider is ahead)
+            let flat = GScreen.mapMetres(s, width: c.image.width, align: false)
+            let east = GScreen.mapMetres(s, width: c.image.width, angle: .pi / 2)
+            XCTAssertEqual(flat.count, east.count, c.name)
+            for (f, t) in zip(flat, east) where f != (0, 0) {
+                XCTAssertEqual(t.0, -f.1, c.name)
+                XCTAssertEqual(t.1, f.0, c.name)
+            }
             // other roads: the same pixel lines as the Python reader
             XCTAssertEqual(s.roads.map { $0.map { [$0.x, $0.y] } }, c.roads, c.name)
         }

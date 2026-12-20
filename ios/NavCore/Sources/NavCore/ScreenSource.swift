@@ -56,8 +56,24 @@ public struct ScreenGuidance: Sendable {
     public static let statusEvery = 5
     /// Roads change slowly: every 2nd map (1 s at 2 fps) keeps the link free.
     public static let roadsEvery = 2
-    /// Metres across 200 px of the watch's map: 500 is about what Google shows on the phone.
+    /// Metres across 200 px of the watch's map: 500 is about what Google shows on the phone. 0 = auto (autoScale:
+    /// by the distance to the next turn).
     public var mapScale: UInt16 = 500
+    /// Google Maps keeps its map north-up (its setting "Keep map north up"): the route, roads, OSM base and picture
+    /// are turned by the rider's course so the watch stays heading-up.
+    public var northUp = false
+    /// Contract v0.4: MOTION with every map (picture turn/zoom/centre, speed for the watch to move the map on) and
+    /// JUNCTION (the next turn's crossing). Off: the v0.3 messages only.
+    public var v04 = false
+    /// With v04: look for the next turn's crossing on the downloaded roads (junction view, route under the marker).
+    public var junctions = false
+    /// The scale (metres per 200 px) sent with the last map.
+    public private(set) var scaleUsed: UInt16 = 500
+    /// The crossing of the next turn on the downloaded roads (Junction.find), when found.
+    public private(set) var junction: Junction.Found?
+    var junctionGraph: (origin: (lat: Double, lon: Double), count: Int, graph: Junction.Graph)?
+    var junctionSent: (id: UInt8, angles: [Int], exit: Int)?
+    var junctionId: UInt8 = 0
     /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
     public var useScreen = false
     var screenFrame: UInt8 = 0
@@ -119,7 +135,21 @@ public struct ScreenGuidance: Sendable {
         let deg = movingCourse ?? rider.course
         let c = deg * .pi / 180
         p.x += riderSpeed * dt * sin(c); p.y += riderSpeed * dt * cos(c)
-        return Osm.guess(rider: p, courseDeg: deg)
+        return Osm.guess(rider: p, courseDeg: northUp ? 0 : deg)
+    }
+
+    /// With Google north-up: the turn (radians, clockwise from up) that puts the way ahead up on the watch: the
+    /// riding course, else (never ridden yet) the route's first 40 m. nil while Google is heading-up.
+    func turnAngle(_ r: ScreenReading, width: Int) -> Double? {
+        guard northUp else { return nil }
+        if let c = movingCourse { return c * .pi / 180 }
+        return Osm.alignAngle(r, width: width, metresPerPx: metresPerPx)
+    }
+
+    /// Auto zoom: closer to the turn, closer in (metres across 200 px of the watch).
+    public static func autoScale(dist: Int?) -> UInt16 {
+        guard let d = dist else { return 500 }
+        return d < 80 ? 120 : d < 150 ? 200 : d < 250 ? 300 : d < 450 ? 500 : 800
     }
 
     /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
@@ -137,7 +167,8 @@ public struct ScreenGuidance: Sendable {
             out.append(try enc.view(anchor: layer.anchorId, show: false))
             return (out, false)
         }
-        let v = Osm.view(sim, alignAngle: Osm.alignAngle(r, width: width, metresPerPx: metresPerPx))
+        let v = Osm.view(sim, alignAngle: turnAngle(r, width: width)
+                         ?? Osm.alignAngle(r, width: width, metresPerPx: metresPerPx))
         out.append(try enc.view(anchor: layer.anchorId, show: true, a: v.0, b: v.1, ux: v.2, uy: v.3))
         return (out, true)
     }
@@ -148,17 +179,82 @@ public struct ScreenGuidance: Sendable {
         let samples = Osm.screenSamples(r, width: width, metresPerPx: metresPerPx)
         var f = layer.last.map { Osm.fit(samples, grid, start: $0) }
         let p = Osm.enu(rider.lat, rider.lon, anchor.lat, anchor.lon)
-        let start = Osm.guess(rider: p, courseDeg: rider.course, s: layer.last?.s ?? 1)
-        if f == nil || !f!.ok { f = Osm.fitBest(samples, grid, start: start) }
+        // Google north-up: the map is never turned, only shifted and zoomed
+        let start = Osm.guess(rider: p, courseDeg: northUp ? 0 : rider.course, s: layer.last?.s ?? 1)
+        if f == nil || !f!.ok {
+            f = Osm.fitBest(samples, grid, start: start, turns: northUp ? Self.northTurns : Osm.startTurns)
+        }
         // still nothing: every 4th frame (2 s) a wide search over turns and Google's zoom
         if !f!.ok, n - wideAt >= 4 {
             wideAt = n
-            f = Osm.fitBest(samples, grid, start: start, turns: Osm.wideTurns, scales: Osm.wideScales)
+            f = Osm.fitBest(samples, grid, start: start, turns: northUp ? Self.northTurns : Osm.wideTurns,
+                            scales: Osm.wideScales)
         }
         fit = f
-        guard let f, f.ok else { layer.last = nil; return nil }
-        layer.last = f.sim
-        return f.sim
+        guard let f, f.ok else { layer.last = nil; held = nil; return nil }
+        let sim = steady(f.sim)
+        layer.last = sim
+        return sim
+    }
+
+    static let northTurns: [Double] = [0, -3, 3]
+    /// A fit that jumps (turn or zoom) is taken only when the next frame agrees; turn and zoom are smoothed.
+    static let jumpTurn = 8 * Double.pi / 180, jumpZoom = 0.15
+    var held: Osm.Sim?
+
+    /// Temporal filter for the fit (doc A3): Google's map turns and zooms smoothly, a single frame that fits
+    /// elsewhere is noise. The shift is the new fit's own (the rider moves between frames).
+    mutating func steady(_ new: Osm.Sim) -> Osm.Sim {
+        guard let prev = layer.last else { held = nil; return new }
+        var dt = new.theta - prev.theta
+        dt = atan2(sin(dt), cos(dt))
+        if abs(dt) > Self.jumpTurn || abs(new.s / prev.s - 1) > Self.jumpZoom {
+            if let h = held, abs(atan2(sin(new.theta - h.theta), cos(new.theta - h.theta))) < Self.jumpTurn,
+               abs(new.s / h.s - 1) < Self.jumpZoom {
+                held = nil
+                return new // two frames agree: Google really turned or zoomed
+            }
+            held = new
+            return prev
+        }
+        held = nil
+        // smoothed turn and zoom about the rider: the rider's anchor point stays at the screen origin
+        let r = new.inverse.apply(0, 0)
+        let th = prev.theta + dt * 0.5, sc = (prev.s + new.s) * 0.5
+        let c = sc * cos(th), sn = sc * sin(th)
+        return Osm.Sim(s: sc, theta: th, tx: -(c * r.x - sn * r.y), ty: -(sn * r.x + c * r.y))
+    }
+
+    /// The crossing of Google's next turn on the downloaded roads (doc A2), rebuilt graph when the roads change.
+    mutating func findJunction() -> Junction.Found? {
+        guard let rider, let origin = layer.fetchedAt, !layer.ways.isEmpty, let d = dist, d <= Self.junctionReachM
+        else { return nil }
+        if junctionGraph == nil || junctionGraph!.origin != origin || junctionGraph!.count != layer.ways.count {
+            let lines = layer.ways.map { $0.map { Osm.enu($0.lat, $0.lon, origin.lat, origin.lon) } }
+            junctionGraph = (origin, layer.ways.count, Junction.Graph(lines))
+        }
+        let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        return Junction.find(junctionGraph!.graph, rider: (p.x, p.y), courseDeg: movingCourse ?? rider.course,
+                             kind: kind, distM: Double(d))
+    }
+
+    static let junctionReachM = 400
+    /// Google's own route starts this far from the rider (lost under the marker): the crossing's road is drawn.
+    static let routeLostM = 30.0
+
+    /// The crossing's road (rider -> crossing -> exit) in the watch's map metres, or nil.
+    func junctionRoute(_ j: Junction.Found, angle: Double) -> [(Int, Int)]? {
+        guard let origin = layer.fetchedAt, let anchor = layer.anchor,
+              let sim = placeByGps ? gpsSim() : (layer.last ?? gpsSim()) else { return nil }
+        let off = Osm.enu(origin.lat, origin.lon, anchor.lat, anchor.lon)
+        let c = cos(angle), sn = sin(angle)
+        var out: [(Int, Int)] = []
+        for q in j.path + j.exitLine.dropFirst() {
+            let sp = sim.apply(q.x + off.x, q.y + off.y)
+            let pt = (pyRound(sp.x * c - sp.y * sn), pyRound(sp.x * sn + sp.y * c))
+            if out.last.map({ $0 != pt }) ?? true { out.append(pt) }
+        }
+        return out.count >= 2 ? out : nil
     }
 
     /// Apple/OSM through the fit with Google's route on top, or nil (no world, no fit).
@@ -172,7 +268,38 @@ public struct ScreenGuidance: Sendable {
         // metres and degrees (a jumble on the watch, 2026-12-20), so without a fit the watch gets Google's picture
         guard let sim = placeByGps ? gpsSim() : fitNow(r, width: width) else { blendFitted = false; return nil }
         blendFitted = true
-        return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx)
+        return Blend.compose(google: google, world: world, sim: sim, anchor: anchor, metresPerPx: metresPerPx,
+                             me: centred ? Raster.centre : Raster.me)
+    }
+    /// The picture of this frame is centred on the rider (Raster.centred: Google north-up).
+    var centred = false
+
+    /// MOTION for this frame: the picture's turn (north-up: the course), zoom (auto scale: Google's zoom brought to
+    /// the scale), centre, and the rider's speed so the watch moves the map on until the next frame.
+    mutating func motion(_ rep: ScreenReport, angle: Double?, scale: UInt16) throws -> Data {
+        let refW = GScreen.refW
+        let ppm = Double(Raster.fitPx) / (metresPerPx * refW) // picture pixels per metre at zoom 1
+        let zoom = min(4, max(0.5, 200 / Double(scale) / ppm)) // the picture at the watch map's scale
+        let turn = angle.map { Int(($0 * 1800 / .pi).rounded()) } ?? 0
+        let age = Int(max(0, Date().timeIntervalSince1970 - rep.t) * 1000)
+        return try enc.motion(turnDdeg: ((turn % 3600) + 5400) % 3600 - 1800, zoom16: Int((zoom * 16).rounded()),
+                              centred: centred, speedCms: Int(riderSpeed * 100), ageMs: age,
+                              ppm256: Int((ppm * 256).rounded()))
+    }
+
+    /// JUNCTION when the crossing changes (a new id), and an empty one when it is gone.
+    mutating func junctionMessages() throws -> [Data] {
+        guard let j = junction else {
+            if junctionSent != nil {
+                junctionSent = nil
+                return [try enc.junction(id: 0, dist: 0, angles: [], exit: 0)]
+            }
+            return []
+        }
+        if let s = junctionSent, s.angles == j.angles, s.exit == j.exit, n % 4 != 0 { return [] }
+        if junctionSent.map({ $0.angles != j.angles || $0.exit != j.exit }) ?? true { junctionId = junctionId % 255 + 1 }
+        junctionSent = (junctionId, j.angles, j.exit)
+        return [try enc.junction(id: junctionId, dist: Int(j.dist.rounded()), angles: j.angles, exit: j.exit)]
     }
 
     public init(encoder: Encoder = Encoder(), preM: Int = 200, nowM: Int = 30) {
@@ -216,26 +343,44 @@ public struct ScreenGuidance: Sendable {
             if let k = GScreen.estimateScale(reading, width: rep.width, dist: dist) {
                 metresPerPx = 0.5 * metresPerPx + 0.5 * k
             }
-            let pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx)
+            let scale = mapScale == 0 ? Self.autoScale(dist: dist) : mapScale
+            scaleUsed = scale
+            let angle = turnAngle(reading, width: rep.width)
+            var pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx, angle: angle)
+            if v04 && junctions {
+                junction = findJunction()
+                out += try junctionMessages()
+                // Google's route lost right in front of its marker: the crossing's own road instead
+                let firstM = pts.dropFirst().first.map { hypot(Double($0.0), Double($0.1)) } ?? .infinity
+                if firstM > Self.routeLostM, let j = junction,
+                   let jr = junctionRoute(j, angle: angle ?? Osm.alignAngle(reading, width: rep.width,
+                                                                            metresPerPx: metresPerPx)) {
+                    pts = jr
+                }
+            }
             if useScreen, let pic = rep.raster, !pic.isEmpty {
                 // Google's own picture: no roads or OSM base needed (the route line still goes, for the turn view)
-                if pts.count >= 2 { out += try enc.mapSegments(pts, scale: mapScale) }
+                centred = reading.puck.map { Raster.centred(puckY: $0.y, height: rep.height) } ?? false
+                if pts.count >= 2 { out += try enc.mapSegments(pts, scale: scale) }
                 screenFrame &+= 1
                 let mix = blendPicture(reading, width: rep.width, google: [UInt8](pic))
                 blended = mix != nil
+                if v04 { out.append(try motion(rep, angle: angle, scale: scale)) }
                 out += try enc.screen(frame: screenFrame, mix ?? [UInt8](pic))
             } else if pts.count >= 2 {
                 let (osmMsgs, shown) = try osmMessages(reading, width: rep.width)
                 out += osmMsgs // VIEW before the map: the map's last part redraws with it
-                out += try enc.mapSegments(pts, scale: mapScale)
+                if v04 { out.append(try motion(rep, angle: nil, scale: scale)) }
+                out += try enc.mapSegments(pts, scale: scale)
                 maps += 1
                 if !placeByGps, maps % Self.roadsEvery == 1 {
                     var src = reading
                     if shown, let grid = layer.grid, let sim = layer.last { // only Google's roads that OSM lacks
                         src.roads = Osm.extras(reading, width: rep.width, metresPerPx: metresPerPx, grid: grid, sim: sim)
                     }
-                    let roads = GScreen.roadMetres(src, width: rep.width, metresPerPx: metresPerPx, scaleM: Int(mapScale))
-                    out += try enc.roads(roads, scale: mapScale)
+                    let roads = GScreen.roadMetres(src, width: rep.width, metresPerPx: metresPerPx, scaleM: Int(scale),
+                                                   angle: angle)
+                    out += try enc.roads(roads, scale: scale)
                 }
             }
         }

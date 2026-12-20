@@ -183,12 +183,6 @@ struct SettingsView: View {
                             LabeledContent("Đồng hồ đang hiện", value: !model.blendOn ? "ảnh Google (chưa có bản đồ Apple/OSM)"
                                             : model.blendFitted ? "Apple/OSM, khớp theo Google" : "Apple/OSM, đặt theo GPS")
                         } else {
-                        Picker("Bản đồ trên đồng hồ", selection: $model.mapScale) {
-                            Text("Rất gần (100 m)").tag(100)
-                            Text("Gần (300 m)").tag(300)
-                            Text("Vừa (500 m)").tag(500)
-                            Text("Xa (800 m)").tag(800)
-                        }
                         if model.mapStyle == "gps" {
                             Text("iPhone tải bản đồ Apple + OpenStreetMap quanh xe (khoảng 1,7 km) và gửi lên đồng hồ một lần, chỉ gửi lại khi xe ra khỏi vùng. Sau đó chỉ gửi vị trí và hướng đi để đồng hồ xoay, dịch bản đồ. Tuyến xanh, mũi tên và số mét vẫn lấy từ Google. Dữ liệu bản đồ © OpenStreetMap contributors.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -198,6 +192,23 @@ struct SettingsView: View {
                             Toggle("Bản đồ chi tiết", isOn: $model.osmRoads)
                         }
                         }
+                        Picker("Thu phóng bản đồ đồng hồ", selection: $model.mapScale) {
+                            Text("Tự động").tag(0)
+                            Text("Rất gần (100 m)").tag(100)
+                            Text("Gần (300 m)").tag(300)
+                            Text("Vừa (500 m)").tag(500)
+                            Text("Xa (800 m)").tag(800)
+                        }
+                        if model.mapScale == 0 {
+                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (800 m), càng gần càng phóng to (tới 120 m).")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Toggle("Google Maps đang để hướng Bắc", isOn: $model.googleNorthUp)
+                        Text("Bật khi trong Google Maps đã bật Cài đặt › Điều hướng › Giữ bản đồ hướng Bắc. Đồng hồ vẫn xoay bản đồ theo hướng xe chạy. Phải giống cài đặt của Google.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Toggle("Hình nút giao khi gần chỗ rẽ", isOn: $model.junctionView)
+                        Text("Dưới 150 m đồng hồ vẽ riêng ngã rẽ, nhánh phải vào tô xanh. Cần bản đồ Apple/OSM quanh xe (iPhone tự tải).")
+                            .font(.footnote).foregroundStyle(.secondary)
                         if model.mapStyle == "roads" && model.osmRoads {
                             Picker("Nguồn vẽ bản đồ", selection: $model.mapSource) {
                                 Text("Apple Maps").tag("apple")

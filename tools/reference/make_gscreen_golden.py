@@ -77,7 +77,8 @@ def main():
                            "map": g.map_metres(s, im.size[0]), "roads": s.roads_px,
                            "road_m": g.road_metres(s, im.size[0]),
                            "raster": base64.b64encode(raster.frame(im, s)).decode(),
-                           "raster_zoom": base64.b64encode(raster.frame(im, s, zoom=1.3)).decode()}})
+                           "raster_zoom": base64.b64encode(raster.frame(im, s, zoom=1.3)).decode(),
+                           "raster_centred": base64.b64encode(raster.frame(im, s, centre=True)).decode()}})
         assert len(s.roads_px) >= 3, (name, s.roads_px)
         assert s.arrow == arrow and s.then_arrow == then, (name, s.arrow, s.then_arrow)
     dst = Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/gscreen-golden.json"

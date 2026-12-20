@@ -24,7 +24,11 @@ import UIKit
     @AppStorage("source") var source = "apple" { didSet { sourceChanged() } }
     /// Google-screen source: lay OpenStreetMap roads (downloaded around the phone) under Google's.
     /// Google-screen source: metres across 200 px of the watch's map (smaller = more zoomed in).
-    @AppStorage("mapScale") var mapScale = 500
+    @AppStorage("mapScale09") var mapScale = 0 // 0.9: a new key, so auto zoom is on after the update
+    /// Google Maps keeps its map north-up (Google's own setting): the phone turns the watch's map by the course.
+    @AppStorage("googleNorthUp") var googleNorthUp = true
+    /// The watch's junction view near a turn (needs the Apple/OSM roads around the rider, also in picture mode).
+    @AppStorage("junctionView") var junctionView = true
     /// Where the watch's map background comes from: "apple" (Apple Maps pictures drawn on the phone) or "osm".
     @AppStorage("mapSource") var mapSource = "apple" {
         didSet { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil }
@@ -151,6 +155,9 @@ import UIKit
         screenGuidance.alerter.preM = preM
         screenGuidance.alerter.nowM = nowM
         screenGuidance.mapScale = UInt16(clamping: mapScale)
+        screenGuidance.northUp = googleNorthUp
+        screenGuidance.v04 = true
+        screenGuidance.junctions = junctionView
         applyMapStyle()
         let msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
@@ -283,7 +290,9 @@ import UIKit
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         location = loc
-        if usesGoogleScreen, osmRoads || mapStyle == "blend" || mapStyle == "gps", loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
+        // the course is needed in every style (Google north-up turns the watch's map by it), the roads for the
+        // junction view too
+        if usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 {
             screenGuidance.setRider(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
                                     course: loc.course >= 0 && loc.speed > 1.5 ? loc.course
                                         : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }),
@@ -355,7 +364,8 @@ import UIKit
     }
 
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
-        guard mapStyle != "screen", !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
+        let wanted = mapStyle == "blend" || mapStyle == "gps" || (mapStyle == "roads" && osmRoads) || junctionView
+        guard wanted, !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)
                 || (mapStyle == "blend" && screenGuidance.world == nil) else { return }
         osmFetching = true

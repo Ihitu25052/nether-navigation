@@ -86,7 +86,8 @@ public enum Blend {
     /// world has none). sim: anchor metres -> Google screen metres; anchor: the fit frame's (lat, lon);
     /// metresPerPx: Google metres per reference pixel.
     public static func compose(google: [UInt8], world: WorldMap, sim: Osm.Sim, anchor: (lat: Double, lon: Double),
-                               metresPerPx: Double, zoom: Double = 1) -> [UInt8]? {
+                               metresPerPx: Double, zoom: Double = 1,
+                               me: (x: Int, y: Int) = Raster.me) -> [UInt8]? {
         let gc = decode(google)
         guard gc.count == Raster.grid * Raster.grid else { return nil }
         let inv = sim.inverse
@@ -107,7 +108,7 @@ public enum Blend {
                     for si in 0..<sub {
                         let wx = Double(i) * cell + Double(2 * si + 1) * cell / Double(2 * sub)
                         let wy = Double(j) * cell + Double(2 * sj + 1) * cell / Double(2 * sub)
-                        let p = inv.apply((wx - Double(Raster.me.x)) * mpw, (Double(Raster.me.y) - wy) * mpw)
+                        let p = inv.apply((wx - Double(me.x)) * mpw, (Double(me.y) - wy) * mpw)
                         cnt[Int(world.at(p.x + ae, p.y + an))] += 1
                     }
                 }

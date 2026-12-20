@@ -16,7 +16,11 @@ final class RasterTests: XCTestCase {
             XCTAssertEqual(Raster.frame(img, reading: s), [UInt8](Data(base64Encoded: py["raster"] as! String)!), name)
             XCTAssertEqual(Raster.frame(img, reading: s, zoom: 1.3),
                            [UInt8](Data(base64Encoded: py["raster_zoom"] as! String)!), name)
+            XCTAssertEqual(Raster.frame(img, reading: s, centre: true),
+                           [UInt8](Data(base64Encoded: py["raster_centred"] as! String)!), name)
+            XCTAssertFalse(Raster.centred(puckY: s.puck!.y, height: img.height), name) // heading-up: marker low
         }
+        XCTAssertTrue(Raster.centred(puckY: 1080, height: 2000)) // IMG_5730, north-up
     }
 
     func testScreenMessages() throws {

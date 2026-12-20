@@ -17,6 +17,9 @@ OSM_BASE = 0x08       # v0.2: OpenStreetMap roads in an anchor frame, sent once 
 VIEW = 0x09           # v0.2: anchor -> view transform for the OSM roads, with every map
 SCREEN = 0x0A         # v0.3: Google's map shrunk onto the watch, run-length coded classes (raster.py)
 SCREEN_PER_MSG = 120  # 128 - 4 header - 4 screen header
+MOTION = 0x0B         # v0.4: how the watch turns/zooms the picture, and the rider's speed (the watch moves the map on)
+JUNCTION = 0x0C       # v0.4: the next turn's crossing (branch angles, the exit) for the watch's junction view
+MAX_BRANCHES = 8
 MAX_OSM_POINTS = 1500 # watch buffer, separators included
 OSM_PER_MSG = 30      # (128 - 4 header - 4 base header) / 4
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
@@ -121,6 +124,23 @@ class Encoder:
             raise ValueError("picture too big")
         return [self._msg(SCREEN, struct.pack("<BBBB", frame & 255, part, len(chunks), len(c)) + c)
                 for part, c in enumerate(chunks)]
+
+    def motion(self, turn_ddeg: int, zoom16: int, centred: bool, speed_cms: int, age_ms: int, ppm256: int) -> bytes:
+        """body: turn i16 (1/10 degree, clockwise: the picture's direction shown straight up), zoom u8 (1/16), centred
+        u8 (the picture's rider at the watch's centre, not at 233,300), speed u16 (cm/s), age u16 (ms since the
+        phone saw what follows), ppm u16 (picture pixels per metre, 1/256). The watch moves the map down by
+        speed * time since it came (the rider rides on between the phone's frames)."""
+        return self._msg(MOTION, struct.pack("<hBBHHH", turn_ddeg, max(1, min(255, zoom16)), int(centred),
+                                             max(0, min(65535, speed_cms)), max(0, min(65535, age_ms)),
+                                             max(0, min(65535, ppm256))))
+
+    def junction(self, ident: int, dist_m: int, angles: list[int], exit_i: int) -> bytes:
+        """body: id u8 (0 = none: the watch hides the junction view), dist u16 (metres to the crossing when found),
+        n u8, exit u8, n x i16 branch angles in degrees clockwise from straight ahead (the road the rider comes on
+        is behind, not listed)."""
+        angles = angles[:MAX_BRANCHES]
+        return self._msg(JUNCTION, struct.pack("<BHBB", ident & 255, max(0, min(65535, dist_m)), len(angles),
+                                               exit_i) + b"".join(struct.pack("<h", a) for a in angles))
 
     def alert(self, pattern: str) -> bytes:
         return self._msg(ALERT, bytes([ALERTS[pattern]]))
