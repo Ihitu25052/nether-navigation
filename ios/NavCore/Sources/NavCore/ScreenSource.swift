@@ -91,6 +91,8 @@ public struct ScreenGuidance: Sendable {
     public private(set) var kind: ManeuverKind = .straight
     public private(set) var dist: Int?
     public private(set) var road = ""
+    /// The banner's whole text (OCR), for the watch's instruction line (ViGuide).
+    public private(set) var instruction = ""
     public private(set) var thenKind: ManeuverKind?
     public private(set) var footer = FooterText(etaMin: nil, remain: nil, arriveClock: nil)
     public private(set) var state: NavState = .enroute
@@ -348,6 +350,7 @@ public struct ScreenGuidance: Sendable {
         if isNew { step += 1 }
         kind = newKind
         road = text.road
+        instruction = text.instruction
         thenKind = reading.thenArrow
         // no distance on the banner: Google drops it while the turn is happening, or on the first instruction
         dist = text.dist ?? (isNew ? nil : (dist.map { $0 <= 60 ? 0 : $0 }))

@@ -68,7 +68,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             // banner + its distance; image rows are top-down, Vision's region is bottom-up and normalised
             let roi = CGRect(x: Double(b.x0) / Double(w), y: 1 - Double(b.y1 + 1) / Double(h),
                              width: Double(b.w) / Double(w), height: Double(b.h) / Double(h))
-            bannerLines = text(pb, roi)
+            bannerLines = bannerText(pb, roi)
             let foot = CGRect(x: 0.15, y: 0.02, width: 0.55, height: 0.12)
             footerLines = text(pb, foot)
         }
@@ -101,13 +101,35 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     /// Text lines inside a region, top to bottom.
     private func text(_ pb: CVPixelBuffer, _ roi: CGRect) -> [String] {
+        observations(pb, roi, ["vi-VN", "en-US"]).map(\.0)
+    }
+
+    /// The banner read twice: Vietnamese, and Russian letters for street names abroad ("về phía ул. Кольская");
+    /// each line keeps its Vietnamese words and takes the Russian reading's all-Russian tail (ViGuide.mergeOcr).
+    private func bannerText(_ pb: CVPixelBuffer, _ roi: CGRect) -> [String] {
+        let vi = observations(pb, roi, ["vi-VN", "en-US"])
+        let ru = observations(pb, roi, ["ru-RU", "en-US"])
+        return vi.map { v in
+            let best = ru.max { overlap($0.1, v.1) < overlap($1.1, v.1) }
+            guard let r = best, overlap(r.1, v.1) > 0.3 else { return v.0 }
+            return ViGuide.mergeOcr(vi: v.0, ru: r.0)
+        }
+    }
+
+    private func overlap(_ a: CGRect, _ b: CGRect) -> Double {
+        let i = a.intersection(b)
+        guard !i.isNull, !i.isEmpty else { return 0 }
+        return Double(i.width * i.height) / Double(max(1e-9, min(a.width * a.height, b.width * b.height)))
+    }
+
+    private func observations(_ pb: CVPixelBuffer, _ roi: CGRect, _ langs: [String]) -> [(String, CGRect)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
-        req.recognitionLanguages = ["vi-VN", "en-US"]
+        req.recognitionLanguages = langs
         req.usesLanguageCorrection = false
         req.regionOfInterest = roi
         try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
         let obs = (req.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
-        return obs.compactMap { $0.topCandidates(1).first?.string }
+        return obs.compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
     }
 }

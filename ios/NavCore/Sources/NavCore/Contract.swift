@@ -17,6 +17,8 @@ public enum MsgType: UInt8 {
     case motion = 0x0B, junction = 0x0C
     /// v0.5 (app 1.0): the watch's own vector map: tiles of roads, the rider's pose, the route ahead (Vector.swift).
     case tile = 0x0D, pose = 0x0E, route = 0x0F
+    /// v0.6 (app 1.1): the instruction in Vietnamese, UTF-8, at most 120 bytes (ViGuide.swift).
+    case guide = 0x10
     case ack = 0x81
     /// v0.5, watch -> phone: what each tile slot holds.
     case tilesHeld = 0x82
@@ -304,6 +306,9 @@ public struct Encoder: Sendable {
     }
 
     public mutating func query() throws -> Data { try msg(.query, []) }
+
+    /// body: UTF-8, at most 120 bytes, cut at a whole letter; empty = no instruction.
+    public mutating func guide(_ text: String) throws -> Data { try msg(.guide, Array(ViGuide.cut(text).utf8)) }
 
     /// v0.5 (navcontract.tile): tx i16, ty i16, org u8, ver u8, slot u8, part u8, parts u8, then whole records.
     public mutating func tile(tx: Int, ty: Int, org: UInt8, ver: UInt8, slot: Int, _ data: [UInt8]) throws -> [Data] {

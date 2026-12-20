@@ -245,6 +245,10 @@ struct SettingsView: View {
                     }
                     Stepper("Báo trước: \(model.preM) m", value: $model.preM, in: 50...500, step: 50)
                     Stepper("Báo rẽ ngay: \(model.nowM) m", value: $model.nowM, in: 10...100, step: 10)
+                    Toggle("Chữ hướng dẫn tiếng Việt trên đồng hồ", isOn: $model.guideOn)
+                    if model.guideOn && !model.guideShown.isEmpty {
+                        LabeledContent("Đang hiện", value: model.guideShown)
+                    }
                     Text("Nguồn đường: Apple Maps (miễn phí). Apple không có chế độ xe máy; chế độ Xe máy dùng đường ô tô và tránh cao tốc.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }

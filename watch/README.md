@@ -4,6 +4,11 @@ Chép `nav-dyn/` vào `sdk/examples/` của cmf-watch-sdk (commit fcee9c65, thê
 (`cargo build --release -p nav-dyn`, rồi pack bằng `wp2apps`). Đã chạy đạt trên trình giả lập SDK (8/8 ACK, 6/6 khung hình).
 Chưa cài lên đồng hồ thật.
 
+v14 (app 1.1): dòng chỉ dẫn tiếng Việt ở trên cùng (contract v0.6: GUIDE 0x10, UTF-8 ≤ 120 byte), vẽ bằng phông riêng
+của app (Inter SemiBold 22 px, 2 bit/điểm, `src/vi_font.rs` tạo bởi `tools/font/make_vi_font.py`; xem trước bằng
+`tools/font/preview_vi_font.py`) vì phông firmware thiếu ể ậ ụ… Tối đa 2 dòng, ngắt theo từ, thừa thì "…".
+Gói: `scripts/build-app nav-dyn 14` (111 393 B, sha256 41d30703…759d).
+
 v13 (app 1.0): bản đồ vector do đồng hồ tự vẽ (contract v0.5: TILE 0x0D, POSE 0x0E, ROUTE 0x0F, đồng hồ trả TILES_HELD 0x82).
 Thử trên trình giả lập: `python3 tools/reference/sim_vector.py /tmp/v13.script` rồi
 `scripts/sim nav-dyn --headless --script /tmp/v13.script --frames /tmp/v13`. Gói: `scripts/build-app nav-dyn 13`.

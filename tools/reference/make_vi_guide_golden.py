@@ -1,0 +1,35 @@
+"""Golden cases for the Swift twin of vi_guide.py and the GUIDE message (ios/NavCore/Tests/NavCoreTests)."""
+import json
+import pathlib
+
+import navcontract as nc
+import vi_guide as g
+
+CASES = [("về phía ул. Кольская", "ул. Кольская", 0, 0), ("ул. Кольская", "ул. Кольская", 2, 0),
+         ("Кольская ул.", "", 1, 0), ("Rẽ phải vào Lê Văn Lương", "Lê Văn Lương", 2, 0), ("", "", 8, 2),
+         ("Проспект Мира", "", 4, 0), ("Ярославское ш., МКАД", "", 3, 0), ("", "", 9, 0), ("Đến Hồ Gươm", "", 9, 0),
+         ("Большой Купавенский пр.", "", 2, 0), ("Щёлковское шоссе", "", 5, 0), ("Turn left onto Main St", "", 1, 0),
+         ("Keep right toward Ленинградское шоссе", "", 4, 0), ("Make a U-turn", "", 7, 0), ("Arrive at Home", "", 9, 0),
+         ("Nguyễn Trãi", "Nguyễn Trãi", 0, 0), ("", "Đường Láng", 7, 0), ("Tại vòng xuyến, đi theo lối ra thứ 3", "", 8, 3),
+         ("ул. " + "Очень Длинное Название Улицы Которое Не Влезает " * 3, "", 2, 0)]
+MERGES = [("về phía yn. Konbckag", "ве phia ул. Кольская"), ("Rẽ phải vào Lê Lợi", "Pe phai vao Le Loi"),
+          ("yл. Kольcкaя", "ул. Кольская")]
+
+
+def main():
+    enc = nc.Encoder()
+    cases = []
+    for ins, road, kind, ex in CASES:
+        text = g.guide(ins, road, kind, ex)
+        cases.append({"instruction": ins, "road": road, "kind": kind, "exit": ex, "text": text,
+                      "msg": enc.guide(text).hex()})
+    merges = [{"vi": a, "ru": b, "out": g.merge_ocr(a, b)} for a, b in MERGES]
+    out = pathlib.Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/vi-guide-golden.json"
+    out.write_text(json.dumps({"cases": cases, "merges": merges}, ensure_ascii=False, indent=1) + "\n")
+    print(out)
+    for c in cases:
+        print(c["text"])
+
+
+if __name__ == "__main__":
+    main()

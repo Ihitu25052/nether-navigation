@@ -24,6 +24,7 @@ TILE = 0x0D           # v0.5 (app 1.0): one 1024 m square of roads for the watch
 POSE = 0x0E           # v0.5: where the rider is in the trip frame, heading, speed, the map's scale (about 1/s)
 ROUTE = 0x0F          # v0.5: the route ahead in the trip frame
 TILES_HELD = 0x82     # v0.5, watch -> phone: what each tile slot holds (after a tile, and on QUERY)
+GUIDE = 0x10          # v0.6 (app 1.1): the instruction in Vietnamese, UTF-8, at most 120 bytes (vi_guide.py)
 MAX_OSM_POINTS = 1500 # watch buffer, separators included
 OSM_PER_MSG = 30      # (128 - 4 header - 4 base header) / 4
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
@@ -188,6 +189,11 @@ class Encoder:
         """sound (v0.3): turn beeps from the watch's speaker; None leaves the byte out (v0.2 body)."""
         body = struct.pack("<BBHH", int(vibrate), units, pre_m, now_m)
         return self._msg(SETTINGS, body + (b"" if sound is None else bytes([int(sound)])))
+
+    def guide(self, text: str) -> bytes:
+        """body: UTF-8, at most 120 bytes, cut at a whole letter; empty = no instruction."""
+        import vi_guide
+        return self._msg(GUIDE, vi_guide.cut(text).encode("utf-8"))
 
     def query(self) -> bytes:
         return self._msg(QUERY, b"")

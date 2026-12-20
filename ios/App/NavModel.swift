@@ -35,6 +35,8 @@ import UIKit
     }
     /// Apple source: the watch draws the OpenStreetMap roads itself (1.0 vector map) under the route.
     @AppStorage("appleVector") var appleVector = true
+    /// 1.1: the instruction in Vietnamese at the top of the watch (needs nav-dyn v14)
+    @AppStorage("guideOn") var guideOn = true
     @AppStorage("osmRoads") var osmRoads = true {
         didSet { if !osmRoads { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil } }
     }
@@ -75,6 +77,10 @@ import UIKit
     private var vectorHasOsm = false
     private var vectorRoadsFromApple = false
     private var lastVectorFetch = Date.distantPast
+    private var lastGuide = ""
+    private var lastGuideAt = Date.distantPast
+    /// The instruction line last sent to the watch (shown in the app too).
+    @Published private(set) var guideShown = ""
     /// 1.0 vector map: the trip frame, the tiles and what the watch holds.
     private var vector = Vector.Session()
     private var lastPose = Date.distantPast
@@ -191,6 +197,8 @@ import UIKit
             msgs += vectorMessages(at: loc, route: screenGuidance.routeAhead,
                                    scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
         }
+        msgs += guideMessages(instruction: screenGuidance.instruction, road: screenGuidance.road,
+                              kind: screenGuidance.kind, exit: 0)
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
         road = screenGuidance.road
@@ -353,6 +361,9 @@ import UIKit
             msgs += appleVectorMessages(g, fix: fix)
         }
         let (_, next) = g.next()
+        if !msgs.isEmpty {
+            msgs += guideMessages(instruction: next.instruction, road: next.road, kind: next.kind, exit: next.exit)
+        }
         kind = next.kind
         distM = Int(max(0, next.s - g.s))
         road = next.road
@@ -426,6 +437,19 @@ import UIKit
         }
         updateVectorInfo()
         return out
+    }
+
+    /// The instruction line at the top of the watch (nav-dyn v14): when it changes, and again every 10 s.
+    private func guideMessages(instruction: String, road: String, kind: ManeuverKind, exit: Int) -> [Data] {
+        guard guideOn else { return [] }
+        let text = ViGuide.guide(instruction: instruction, road: road, kind: Int(kind.code), exit: exit)
+        guard text != lastGuide || Date().timeIntervalSince(lastGuideAt) > 10, let m = try? enc.guide(text) else {
+            return []
+        }
+        lastGuide = text
+        lastGuideAt = Date()
+        if text != guideShown { guideShown = text }
+        return [m]
     }
 
     /// Apple source (and Chạy thử): the course and route ahead come from Apple's route line.
