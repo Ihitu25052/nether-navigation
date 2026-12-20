@@ -288,7 +288,14 @@ import UIKit
                                     course: loc.course >= 0 && loc.speed > 1.5 ? loc.course
                                         : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }),
                                     speed: loc.speed > 1.5 ? loc.speed : 0, at: loc.timestamp)
-            fetchOsmIfNeeded(loc.coordinate)
+            // placed by GPS: download where the rider is going (the base ahead must be covered)
+            if mapStyle == "gps", loc.course >= 0, loc.speed > 1.5 {
+                let p = Osm.ahead(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, courseDeg: loc.course,
+                                  m: Osm.leadM + 300)
+                fetchOsmIfNeeded(CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))
+            } else {
+                fetchOsmIfNeeded(loc.coordinate)
+            }
         }
         guard running, !demo, !usesGoogleScreen, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 80 else { return }
         feed(Fix(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, accuracy: loc.horizontalAccuracy,

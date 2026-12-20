@@ -115,4 +115,16 @@ final class OsmTests: XCTestCase {
         XCTAssertEqual(ahead.x, 0, accuracy: 0.5)
         XCTAssertEqual(ahead.y, 90, accuracy: 0.5) // the rider moved 10 m on
     }
+
+    /// Placed by GPS: the base is centred ahead; standing sends the next one early, moving waits for reanchorM.
+    func testBaseAhead() {
+        var l = Osm.Layer()
+        l.setWays([[(55.0, 37.0), (55.0, 37.02)]], lat: 55.0, lon: 37.0)
+        XCTAssertTrue(l.reanchor(lat: 55.0, lon: 37.0, courseDeg: 90))
+        let a = Osm.enu(l.anchor!.lat, l.anchor!.lon, 55.0, 37.0)
+        XCTAssertEqual(a.x, Osm.leadM, accuracy: 1)
+        let p = Osm.ahead(lat: 55.0, lon: 37.0, courseDeg: 90, m: 150)
+        XCTAssertFalse(l.reanchor(lat: p.lat, lon: p.lon, courseDeg: 90))
+        XCTAssertTrue(l.reanchor(lat: p.lat, lon: p.lon, courseDeg: 90, standing: true))
+    }
 }

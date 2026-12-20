@@ -121,7 +121,10 @@ public struct ScreenGuidance: Sendable {
     mutating func osmMessages(_ r: ScreenReading, width: Int) throws -> ([Data], Bool) {
         guard let rider, !layer.ways.isEmpty, r.puck != nil else { return ([], false) }
         var out: [Data] = []
-        if layer.reanchor(lat: rider.lat, lon: rider.lon) || n - baseAt >= Self.baseEvery {
+        let moved = placeByGps ? layer.reanchor(lat: rider.lat, lon: rider.lon, courseDeg: rider.course,
+                                                standing: riderSpeed < 1.5)
+                               : layer.reanchor(lat: rider.lat, lon: rider.lon)
+        if moved || n - baseAt >= Self.baseEvery {
             out += try enc.osmBase(anchor: layer.anchorId, layer.base)
             baseAt = n
         }

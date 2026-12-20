@@ -12,6 +12,10 @@ public enum Osm {
     public static let refetchM = 600.0
     public static let baseRadiusM = 850.0
     static let reanchorM = 300.0
+    /// Placed by GPS: the base is centred this far ahead along the course, and while standing (red light) the
+    /// next base goes early once the point ahead is earlyM from the anchor.
+    public static let leadM = 300.0
+    static let earlyM = 120.0
     public static let basePoints = 1400
     static let simplifyM = 2.0
     static let sampleM = 6.0
@@ -49,6 +53,13 @@ public enum Osm {
             let pts = (el.geometry ?? []).compactMap { $0 }.map { (lat: $0.lat, lon: $0.lon) }
             return el.type == "way" && pts.count >= 2 ? pts : nil
         }
+    }
+
+    /// The point m metres from (lat, lon) along courseDeg (0 = north).
+    public static func ahead(lat: Double, lon: Double, courseDeg: Double, m: Double) -> (lat: Double, lon: Double) {
+        let t = courseDeg * .pi / 180
+        return (lat + m * cos(t) / earthR * 180 / .pi,
+                lon + m * sin(t) / (earthR * cos(lat * .pi / 180)) * 180 / .pi)
     }
 
     public static func enu(_ lat: Double, _ lon: Double, _ lat0: Double, _ lon0: Double) -> P {
@@ -368,13 +379,18 @@ public enum Osm {
             anchor = nil
         }
 
-        /// True when the watch needs a new base.
-        mutating func reanchor(lat: Double, lon: Double) -> Bool {
+        /// True when the watch needs a new base. With a course the base is centred leadM ahead of the rider
+        /// (the way the rider goes), and standing sends the next one early.
+        mutating func reanchor(lat: Double, lon: Double, courseDeg: Double? = nil, standing: Bool = false) -> Bool {
             guard !ways.isEmpty else { return false }
+            let c = courseDeg.map { Osm.ahead(lat: lat, lon: lon, courseDeg: $0, m: Osm.leadM) } ?? (lat, lon)
             if let a = anchor {
-                let p = Osm.enu(lat, lon, a.lat, a.lon)
-                if hypot(p.x, p.y) <= Osm.reanchorM { return false }
+                let p = Osm.enu(lat, lon, a.lat, a.lon), t = Osm.enu(c.lat, c.lon, a.lat, a.lon)
+                let due = courseDeg == nil ? hypot(p.x, p.y) > Osm.reanchorM
+                    : hypot(t.x, t.y) > (standing ? Osm.earlyM : Osm.reanchorM) || hypot(p.x, p.y) > Osm.baseRadiusM - 250
+                if !due { return false }
             }
+            let (lat, lon) = c
             anchor = (lat, lon)
             anchorId = anchorId % 255 + 1
             base = Osm.baseLines(ways, lat0: lat, lon0: lon)

@@ -42,6 +42,8 @@ mod device {
     const PEN_UP: i16 = i16::MIN; // (PEN_UP, PEN_UP) between two road lines
     const MAX_OSM: usize = 1500; // OSM base, separators included (6 KB: a static, off the 8 KiB stack)
     static mut OSM: [(i16, i16); MAX_OSM] = [(0, 0); MAX_OSM];
+    // v10: the next base comes into a second buffer while the shown one stays (no blank map on the way)
+    static mut OSM_B: [(i16, i16); MAX_OSM] = [(0, 0); MAX_OSM];
     // Google's shrunk map (SCREEN, contract v0.3): run-length coded cells; one being received, one shown
     const MAX_SCREEN: usize = 6000;
     const SCR_CELL: i32 = 3;
@@ -125,9 +127,12 @@ mod device {
         roads_ms: u32,
         osm: &'static mut [(i16, i16); MAX_OSM],
         nosm: usize,
-        osm_anchor: u8,   // the base being received or kept
-        osm_part: usize,  // next part expected
+        osm_anchor: u8,   // the base shown
         osm_ready: bool,
+        osm_b: &'static mut [(i16, i16); MAX_OSM], // the base being received
+        nosm_b: usize,
+        back_anchor: u8,
+        osm_part: usize,  // next part expected (usize::MAX: ignoring this base)
         view: (u8, bool, i32, i32, i32, i32), // anchor, show, a, b, ux, uy (anchor -> metres: a, b in 1/4096)
         view_ms: u32,
         scr_in: &'static mut [u8; MAX_SCREEN],
@@ -698,17 +703,28 @@ mod device {
                 T_OSM_BASE if body.len() >= 4 => {
                     let (anchor, part, parts) = (body[0], body[1] as usize, body[2] as usize);
                     let n = (body[3] as usize).min((body.len() - 4) / 4);
-                    if part == 0 { self.osm_anchor = anchor; self.nosm = 0; self.osm_part = 0; self.osm_ready = false; }
-                    if anchor != self.osm_anchor || part != self.osm_part { return false; } // lost a part: next base
+                    if part == 0 {
+                        // the shown base again (a periodic resend): nothing to do
+                        let same = self.osm_ready && anchor == self.osm_anchor;
+                        self.back_anchor = anchor; self.nosm_b = 0;
+                        self.osm_part = if same { usize::MAX } else { 0 };
+                    }
+                    if anchor != self.back_anchor || part != self.osm_part { return false; } // lost a part: next base
                     for i in 0..n {
-                        if self.nosm < MAX_OSM {
+                        if self.nosm_b < MAX_OSM {
                             let o = 4 + i * 4;
-                            self.osm[self.nosm] = (le16(body, o) as i16, le16(body, o + 2) as i16);
-                            self.nosm += 1;
+                            self.osm_b[self.nosm_b] = (le16(body, o) as i16, le16(body, o + 2) as i16);
+                            self.nosm_b += 1;
                         }
                     }
                     self.osm_part += 1;
-                    if parts > 0 && self.osm_part == parts { self.osm_ready = true; }
+                    if parts > 0 && self.osm_part == parts {
+                        core::mem::swap(&mut self.osm, &mut self.osm_b);
+                        self.nosm = self.nosm_b;
+                        self.osm_anchor = anchor;
+                        self.osm_ready = true;
+                        self.osm_part = usize::MAX;
+                    }
                     false
                 }
                 T_SCREEN if body.len() >= 4 => {
@@ -779,7 +795,8 @@ mod device {
             have_maneuver: false, kind: 0, exit: 0, dist: 0, road: [0; 26], road_len: 0, state: 0,
             eta_min: 0, remain_m: 0, points: [(0, 0); MAX_POINTS], npoints: 0, building: 0, map_ready: false,
             roads: [(0, 0); MAX_ROAD_POINTS], nroads: 0, roads_building: 0, roads_ready: false, roads_ms: 0,
-            osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_part: 0, osm_ready: false,
+            osm: unsafe { &mut *&raw mut OSM }, nosm: 0, osm_anchor: 0, osm_ready: false,
+            osm_b: unsafe { &mut *&raw mut OSM_B }, nosm_b: 0, back_anchor: 0, osm_part: usize::MAX,
             view: (0, false, 4096, 0, 0, 0), view_ms: 0,
             scr_in: unsafe { &mut *&raw mut SCR_IN }, scr: unsafe { &mut *&raw mut SCR },
             scr_frame: 0, scr_part: 0, scr_in_len: 0, scr_len: 0, scr_ms: 0,
