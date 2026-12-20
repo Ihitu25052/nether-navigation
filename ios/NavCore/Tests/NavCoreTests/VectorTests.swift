@@ -101,14 +101,24 @@ final class VectorTests: XCTestCase {
     }
 
     func testCleanTraced() {
-        let lat0 = 55.85, lon0 = 37.65, m = 1 / 111195.0, k = m / cos(lat0 * .pi / 180)
-        let zig = (0...10).map { i in (lat: lat0 + (i % 2 == 1 ? 2 : -2) * m, lon: lon0 + 10 * Double(i) * k) }
-        let stub = [(lat: lat0, lon: lon0), (lat: lat0 + 20 * m, lon: lon0)]
-        let bend = [(lat: lat0, lon: lon0), (lat: lat0 + 50 * m, lon: lon0), (lat: lat0 + 50 * m, lon: lon0 + 50 * k)]
-        let out = Vector.cleanTraced([zig, stub, bend])
+        typealias LL = (lat: Double, lon: Double)
+        let lat0 = 55.85, lon0 = 37.65
+        let m: Double = 1 / 111195.0
+        let k: Double = m / cos(lat0 * Double.pi / 180)
+        var zig: [LL] = []
+        for i in 0...10 {
+            let wob: Double = i % 2 == 1 ? 2 : -2
+            zig.append((lat: lat0 + wob * m, lon: lon0 + 10 * Double(i) * k))
+        }
+        let stub: [LL] = [(lat: lat0, lon: lon0), (lat: lat0 + 20 * m, lon: lon0)]
+        let bend: [LL] = [(lat: lat0, lon: lon0), (lat: lat0 + 50 * m, lon: lon0), (lat: lat0 + 50 * m, lon: lon0 + 50 * k)]
+        let out: [[LL]] = Vector.cleanTraced([zig, stub, bend])
         XCTAssertEqual(out.count, 2)
-        XCTAssertEqual(out[0].map(\.lat), [zig[0].lat, zig[10].lat])
-        XCTAssertEqual(out[0].map(\.lon), [zig[0].lon, zig[10].lon])
-        XCTAssertEqual(out[1].map(\.lat), bend.map(\.lat))
+        let lats0: [Double] = out[0].map { $0.lat }
+        let lons0: [Double] = out[0].map { $0.lon }
+        let lats1: [Double] = out[1].map { $0.lat }
+        XCTAssertEqual(lats0, [zig[0].lat, zig[10].lat])
+        XCTAssertEqual(lons0, [zig[0].lon, zig[10].lon])
+        XCTAssertEqual(lats1, bend.map { $0.lat })
     }
 }
