@@ -1,0 +1,97 @@
+import XCTest
+@testable import NavCore
+@testable import WatchWire
+
+/// Vector.swift against tools/reference/vector.py (vector-golden.json, make_vector_golden.py).
+final class VectorTests: XCTestCase {
+    static let golden: [String: Any] = {
+        let url = Bundle.module.url(forResource: "vector-golden", withExtension: "json")!
+        return try! JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+    }()
+
+    func lines(_ a: Any) -> [Vector.Line] {
+        (a as! [[Any]]).map { l in
+            (cls: l[0] as! Int, pts: (l[1] as! [[Double]]).map { (x: $0[0], y: $0[1]) })
+        }
+    }
+
+    func hex(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined() }
+    func hex(_ d: Data) -> String { hex([UInt8](d)) }
+
+    func testTiles() {
+        let ls = lines(Self.golden["lines"]!)
+        for t in Self.golden["tiles"] as! [[String: Any]] {
+            let k = t["key"] as! [Int]
+            let d = Vector.tileData(ls, k[0], k[1])
+            XCTAssertEqual(hex(d), t["hex"] as! String, "tile \(k)")
+            XCTAssertEqual(Int(Vector.fnv8(d)), t["ver"] as! Int, "ver \(k)")
+            XCTAssertEqual(Vector.pack(d).map { hex($0) }, t["parts"] as! [String], "parts \(k)")
+            XCTAssertEqual(hex(Vector.tileData(ls, k[0], k[1], budget: 500)), t["small"] as! String, "small \(k)")
+        }
+    }
+
+    func testSpecialTiles() {
+        let ls = lines(Self.golden["special"]!)
+        for t in Self.golden["special_tiles"] as! [[String: Any]] {
+            let k = t["key"] as! [Int]
+            XCTAssertEqual(hex(Vector.tileData(ls, k[0], k[1])), t["hex"] as! String, "special \(k)")
+        }
+    }
+
+    func testWanted() {
+        for c in Self.golden["wanted"] as! [[String: Any]] {
+            let got = Vector.wanted(x: c["x"] as! Double, y: c["y"] as! Double, courseDeg: c["course"] as? Double,
+                                    slots: c["slots"] as! Int)
+            XCTAssertEqual(got.map { [$0.tx, $0.ty] }, c["want"] as! [[Int]], "\(c)")
+        }
+    }
+
+    func testMessages() throws {
+        let m = Self.golden["msgs"] as! [String: Any]
+        var enc = Encoder(start: 7)
+        let t0 = (Self.golden["tiles"] as! [[String: Any]])[0]
+        let data = [UInt8](Data(hexString: t0["hex"] as! String)!)
+        XCTAssertEqual(try enc.tile(tx: -1, ty: 2, org: 3, ver: Vector.fnv8(data), slot: 1, data).map { hex($0) },
+                       m["tile"] as! [String])
+        XCTAssertEqual(hex(try enc.pose(org: 3, xDm: -12345, yDm: 67890, headDdeg: 3605, speedCms: 812, ageMs: 120,
+                                        scaleM: 300)), m["pose"] as! String)
+        let pts = (0..<60).map { (1000 + $0 * 10, -500 + $0 * 3) }
+        XCTAssertEqual(try enc.route(org: 3, id: 9, pts).map { hex($0) }, m["route"] as! [String])
+        XCTAssertEqual(try enc.route(org: 3, id: 10, []).map { hex($0) }, m["route_clear"] as! [String])
+    }
+
+    func testFnvClassesRoute() {
+        for (h, v) in Self.golden["fnv8"] as! [String: Int] {
+            XCTAssertEqual(Int(Vector.fnv8([UInt8](Data(hexString: h)!))), v, h)
+        }
+        for (h, c) in Self.golden["classes"] as! [String: Int] { XCTAssertEqual(Vector.classify(h), c, h) }
+        let rin = (Self.golden["route_in"] as! [[Double]]).map { (x: $0[0], y: $0[1]) }
+        let want = (Self.golden["route_out"] as! [[Int]])
+        XCTAssertEqual(Vector.routePoints(rin).map { [$0.0, $0.1] }, want)
+    }
+
+    func testTilesHeldAndSession() throws {
+        var s = Vector.Session()
+        s.world.addWays([(cls: 1, pts: [(lat: 10.772, lon: 106.698), (lat: 10.776, lon: 106.698)]),
+                         (cls: 2, pts: [(lat: 10.773, lon: 106.698), (lat: 10.773, lon: 106.699)])],
+                        lat: 10.772, lon: 106.698)
+        var enc = Encoder()
+        var msgs = try s.messages(&enc, x: 10, y: 10, course: 0, speed: 8, scale: 300, t: 0)
+        XCTAssertFalse(msgs.contains { $0.first == MsgType.tile.rawValue }) // the watch has not said yet
+        XCTAssertTrue(msgs.contains { $0.first == MsgType.pose.rawValue })
+        let held = try TilesHeld(Data([0x82, s.world.org, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+        XCTAssertEqual(held.slots.count, 2)
+        s.held(held)
+        msgs = try s.messages(&enc, x: 10, y: 10, course: 0, speed: 8, scale: 300, t: 1)
+        let tiles = msgs.filter { $0.first == MsgType.tile.rawValue }
+        XCTAssertFalse(tiles.isEmpty)
+        XCTAssertEqual(tiles[0][4], 0) // tile (0, 0)
+        XCTAssertEqual(tiles[0][10], 0) // slot 0
+        // in flight: no other tile until TILES_HELD
+        msgs = try s.messages(&enc, x: 10, y: 10, course: 0, speed: 8, scale: 300, t: 2)
+        XCTAssertFalse(msgs.contains { $0.first == MsgType.tile.rawValue })
+        let decoded = Vector.decode([UInt8](tiles[0].dropFirst(13)), 0, 0)
+        XCTAssertFalse(decoded.isEmpty)
+        XCTAssertThrowsError(try TilesHeld(Data([0x81, 1, 1])))
+    }
+}

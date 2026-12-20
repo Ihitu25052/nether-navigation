@@ -165,14 +165,28 @@ struct SettingsView: View {
                          ? "Google Maps tự tìm đường (có chế độ xe máy). App đọc băng chỉ dẫn, số mét và đường đi trên màn hình qua tính năng phát màn hình của iOS; ảnh không được lưu hay gửi đi đâu. iOS hiện chấm đỏ khi đang phát."
                          : "Apple Maps tìm đường ngay trong app, miễn phí.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if !model.usesGoogleScreen {
+                        Toggle("Bản đồ vector trên đồng hồ", isOn: $model.appleVector)
+                        if model.appleVector {
+                            Text("Đồng hồ tự vẽ đường phố (OpenStreetMap) quanh xe, xoay theo hướng đi, tuyến Apple tô xanh. Dùng được cả với Chạy thử. Cần Nav v13 trên đồng hồ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Bản đồ vector", value: model.vectorInfo)
+                        }
+                    }
                     if model.usesGoogleScreen {
                         Picker("Kiểu bản đồ trên đồng hồ", selection: $model.mapStyle) {
+                            Text("Bản đồ vector (đồng hồ tự vẽ)").tag("vector")
                             Text("Ảnh Google thu nhỏ").tag("screen")
                             Text("Apple + OSM khớp theo Google").tag("blend")
                             Text("Vẽ lại đường").tag("roads")
                             Text("Bản đồ tải sẵn, đặt theo GPS").tag("gps")
                         }
-                        if model.mapStyle == "screen" {
+                        if model.mapStyle == "vector" {
+                            Text("Bản 1.0: iPhone tải đường OpenStreetMap quanh xe, cắt thành ô 1 km và gửi từng ô lên đồng hồ một lần. Sau đó mỗi giây chỉ gửi vị trí, hướng đi và tuyến phía trước; đồng hồ tự vẽ đường (đường lớn vàng, đường thường xám, hẻm xám tối) xoay theo hướng xe. Mũi tên, số mét và tên đường vẫn lấy từ Google. Cần Nav v13 trên đồng hồ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Bản đồ vector", value: model.vectorInfo)
+                            if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
+                        } else if model.mapStyle == "screen" {
                             Text("Đồng hồ hiện chính bản đồ Google trên iPhone, thu nhỏ lại (4 màu: nền, toà nhà, đường, tuyến xanh), khoảng 1–2 lần mỗi giây.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if model.mapStyle == "blend" {

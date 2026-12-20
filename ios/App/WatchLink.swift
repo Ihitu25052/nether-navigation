@@ -34,6 +34,8 @@ import WatchWire
     private var ble: BLELink?
     private var session: KSession?
     private var queue: [Data] = []
+    /// v0.5: the watch's TILES_HELD (after each tile it stored, and when asked with QUERY).
+    var onTilesHeld: ((TilesHeld) -> Void)?
     private var pumping = false
     private var reader: Task<Void, Never>?
 
@@ -122,6 +124,10 @@ import WatchWire
             msgs.removeAll { $0.first == MsgType.motion.rawValue } // it goes with the picture that is skipped
         }
         guard !msgs.isEmpty else { return }
+        // v0.5: only the newest pose waits (it carries how old the fix is when made, not when sent)
+        if msgs.contains(where: { $0.first == MsgType.pose.rawValue }) {
+            queue.removeAll { $0.first == MsgType.pose.rawValue }
+        }
         // turns, metres, alerts, status and the crossing jump the queue: a picture on its way must not hold back
         // the distance (0.9; the watch keeps each kind's parts apart, so they may come between a picture's parts)
         let urgent = msgs.filter(Self.isUrgent)
@@ -140,7 +146,7 @@ import WatchWire
 
     static func isUrgent(_ m: Data) -> Bool {
         guard let t = m.first else { return false }
-        return [MsgType.maneuver, .alert, .status, .settings, .junction].map(\.rawValue).contains(t)
+        return [MsgType.maneuver, .alert, .status, .settings, .junction, .pose, .query].map(\.rawValue).contains(t)
     }
 
     /// Up to this many messages go back to back before their replies (the watch's inbox holds 4).
@@ -246,6 +252,8 @@ import WatchWire
             while !Task.isCancelled {
                 guard let data = try? await s.recv(timeout: .seconds(5)) else { continue }
                 if let ack = try? Ack(data) { self?.lastAck = ack }
+                // v0.5: the watch says what its vector-map tile slots hold
+                if data.first == MsgType.tilesHeld.rawValue, let h = try? TilesHeld(data) { self?.onTilesHeld?(h) }
             }
         }
     }

@@ -225,20 +225,46 @@ public struct ScreenGuidance: Sendable {
         return Osm.Sim(s: sc, theta: th, tx: -(c * r.x - sn * r.y), ty: -(sn * r.x + c * r.y))
     }
 
-    /// The crossing of Google's next turn on the downloaded roads (doc A2), rebuilt graph when the roads change.
-    mutating func findJunction() -> Junction.Found? {
-        guard let rider, let origin = layer.fetchedAt, !layer.ways.isEmpty, let d = dist, d <= Self.junctionReachM
-        else { return nil }
+    /// The road graph of the downloaded roads (metres around layer.fetchedAt), rebuilt when the roads change.
+    mutating func roadGraph() -> Junction.Graph? {
+        guard let origin = layer.fetchedAt, !layer.ways.isEmpty else { return nil }
         if junctionGraph == nil || junctionGraph!.origin != origin || junctionGraph!.count != layer.ways.count {
             let lines = layer.ways.map { $0.map { Osm.enu($0.lat, $0.lon, origin.lat, origin.lon) } }
             junctionGraph = (origin, layer.ways.count, Junction.Graph(lines))
         }
+        return junctionGraph!.graph
+    }
+
+    /// The crossing of Google's next turn on the downloaded roads (doc A2), rebuilt graph when the roads change.
+    mutating func findJunction() -> Junction.Found? {
+        guard let rider, let origin = layer.fetchedAt, !layer.ways.isEmpty, let d = dist, d <= Self.junctionReachM,
+              roadGraph() != nil
+        else { return nil }
         let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
         return Junction.find(junctionGraph!.graph, rider: (p.x, p.y), courseDeg: movingCourse ?? rider.course,
                              kind: kind, distM: Double(d))
     }
 
     static let junctionReachM = 400
+
+    /// 1.0 vector map: the watch draws the downloaded roads itself; no picture, Google roads, OSM base or VIEW from
+    /// here, only the turn, metres and street name, and the route ahead on the downloaded roads (routeAhead).
+    public var vectorOnly = false
+    /// The route ahead for the vector map, (lat, lon): rider -> the crossing -> its exit when the crossing is found,
+    /// else straight on along the rider's road towards the turn. Empty when the rider is on no known road.
+    public private(set) var routeAhead: [(lat: Double, lon: Double)] = []
+
+    mutating func aheadRoute() -> [(lat: Double, lon: Double)] {
+        guard let rider, let origin = layer.fetchedAt, let g = roadGraph() else { return [] }
+        let kx = Osm.earthR * cos(origin.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        let ll = { (p: Junction.P) -> (lat: Double, lon: Double) in (origin.lat + p.y / ky, origin.lon + p.x / kx) }
+        if let j = junction { return (j.path + j.exitLine.dropFirst()).map(ll) }
+        let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        guard let sn = Junction.snap(g, (p.x, p.y), movingCourse ?? rider.course) else { return [] }
+        let (q, ahead, behind) = sn
+        let walk = g.walk(ahead, behind, min(600, Double(max(100, dist ?? 400))))
+        return ([q] + walk.dropFirst()).map(ll)
+    }
     /// Google's own route starts this far from the rider (lost under the marker): the crossing's road is drawn.
     static let routeLostM = 30.0
 
@@ -347,6 +373,11 @@ public struct ScreenGuidance: Sendable {
             scaleUsed = scale
             let angle = turnAngle(reading, width: rep.width)
             var pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx, angle: angle)
+            if vectorOnly {
+                // the watch draws the map: only where the route goes on the downloaded roads (NavModel sends it)
+                junction = findJunction()
+                routeAhead = aheadRoute()
+            } else {
             if v04 && junctions {
                 junction = findJunction()
                 out += try junctionMessages()
@@ -382,6 +413,7 @@ public struct ScreenGuidance: Sendable {
                                                    angle: angle)
                     out += try enc.roads(roads, scale: scale)
                 }
+            }
             }
         }
         if state != prevState || n % Self.statusEvery == 1 {

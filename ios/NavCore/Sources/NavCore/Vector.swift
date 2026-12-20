@@ -1,0 +1,398 @@
+import Foundation
+
+/// Vector map 1.0 (contract v0.5), the Swift twin of tools/reference/vector.py (golden: make_vector_golden.py).
+///
+/// The phone keeps a trip frame (metres east/north of the first position) and cuts the downloaded OpenStreetMap
+/// roads into 1024 m tiles. Each tile goes to the watch once, into a slot the phone picks from the watch's
+/// TILES_HELD; then only the pose (about once a second) and the route ahead. The watch draws the roads itself.
+public enum Vector {
+    public typealias P = (x: Double, y: Double)
+
+    public static let tileM = 1024
+    public static let tileBytes = 8192
+    static let recMax = 115
+    static let recPoints = (recMax - 6) / 2 + 1
+    static let simplifyM = 2.0
+    static let keepM = 5000.0
+    static let leadM = 300.0
+    public static let routeMax = 108
+    public static let routePerMsg = 27
+    static let routeAheadM = 900.0
+    public static let defaultSlots = 4
+    static let pendingS = 15.0
+
+    static let major: Set<String> = ["motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link",
+                                     "primary_link", "secondary_link"]
+    static let street: Set<String> = ["tertiary", "tertiary_link", "unclassified", "residential", "living_street", "road"]
+
+    public struct Slot: Equatable, Sendable {
+        public var tx: Int, ty: Int, ver: UInt8
+        public init(tx: Int, ty: Int, ver: UInt8) { self.tx = tx; self.ty = ty; self.ver = ver }
+    }
+
+    public struct Key: Hashable, Comparable, Sendable {
+        public var tx: Int, ty: Int
+        public init(_ tx: Int, _ ty: Int) { self.tx = tx; self.ty = ty }
+        public static func < (a: Key, b: Key) -> Bool { (a.tx, a.ty) < (b.tx, b.ty) }
+    }
+
+    public typealias Way = (cls: Int, pts: [(lat: Double, lon: Double)])
+    public typealias Line = (cls: Int, pts: [P])
+
+    /// floor(v + 0.5), as vector.rnd (not Python's round()).
+    static func rnd(_ v: Double) -> Int { Int((v + 0.5).rounded(.down)) }
+
+    public static func classify(_ highway: String?) -> Int {
+        guard let h = highway else { return 2 }
+        if major.contains(h) { return 0 }
+        if street.contains(h) { return 1 }
+        return 2
+    }
+
+    /// Overpass JSON (out geom, with tags) -> (class, polyline) ways.
+    public static func parseOverpassClassed(_ data: Data) throws -> [Way] {
+        struct Pt: Decodable { var lat: Double; var lon: Double }
+        struct El: Decodable { var type: String; var geometry: [Pt?]?; var tags: [String: String]? }
+        struct Doc: Decodable { var elements: [El] }
+        return try JSONDecoder().decode(Doc.self, from: data).elements.compactMap { el in
+            let pts = (el.geometry ?? []).compactMap { $0 }.map { (lat: $0.lat, lon: $0.lon) }
+            guard el.type == "way", pts.count >= 2 else { return nil }
+            return (classify(el.tags?["highway"]), pts)
+        }
+    }
+
+    /// FNV-1a 32 folded to 1...255 (0 = an empty slot).
+    public static func fnv8(_ data: [UInt8]) -> UInt8 {
+        var h: UInt32 = 0x811C_9DC5
+        for b in data { h = (h ^ UInt32(b)) &* 0x0100_0193 }
+        let v = UInt8((h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) & 0xFF)
+        return v == 0 ? 1 : v
+    }
+
+    static func clip(_ a: P, _ b: P, _ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double)
+        -> (P, P, Bool, Bool)? {
+        let dx = b.x - a.x, dy = b.y - a.y
+        var t0 = 0.0, t1 = 1.0
+        for (p, q) in [(-dx, a.x - x0), (dx, x1 - a.x), (-dy, a.y - y0), (dy, y1 - a.y)] {
+            if p == 0 {
+                if q < 0 { return nil }
+                continue
+            }
+            let r = q / p
+            if p < 0 {
+                if r > t1 { return nil }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return nil }
+                if r < t1 { t1 = r }
+            }
+        }
+        return ((a.x + t0 * dx, a.y + t0 * dy), (a.x + t1 * dx, a.y + t1 * dy), t0 > 0, t1 < 1)
+    }
+
+    public static func tileOf(_ x: Double, _ y: Double) -> Key {
+        Key(Int((x / Double(tileM)).rounded(.down)), Int((y / Double(tileM)).rounded(.down)))
+    }
+
+    static func tilePieces(_ lines: [Line], _ tx: Int, _ ty: Int) -> [(cls: Int, pts: [(Int, Int)])] {
+        let x0 = Double(tx * tileM), y0 = Double(ty * tileM)
+        let x1 = x0 + Double(tileM), y1 = y0 + Double(tileM)
+        var out: [(Int, [P])] = []
+        for (cls, pts) in lines {
+            var cur: [P] = []
+            for i in 0..<max(0, pts.count - 1) {
+                guard let c = clip(pts[i], pts[i + 1], x0, y0, x1, y1) else {
+                    if cur.count >= 2 { out.append((cls, cur)) }
+                    cur = []
+                    continue
+                }
+                let (p, q, cutIn, cutOut) = c
+                if cur.isEmpty || cutIn {
+                    if cur.count >= 2 { out.append((cls, cur)) }
+                    cur = [p]
+                }
+                cur.append(q)
+                if cutOut {
+                    out.append((cls, cur))
+                    cur = []
+                }
+            }
+            if cur.count >= 2 { out.append((cls, cur)) }
+        }
+        var res: [(cls: Int, pts: [(Int, Int)])] = []
+        for (cls, pc) in out {
+            var loc: [(Int, Int)] = []
+            for p in pc {
+                let q = (rnd(p.x - x0), rnd(p.y - y0))
+                if let l = loc.last, l == q { continue }
+                loc.append(q)
+            }
+            if loc.count >= 2 { res.append((cls, loc)) }
+        }
+        return res
+    }
+
+    /// No step longer than 127 m on either axis.
+    static func steps(_ loc: [(Int, Int)]) -> [(Int, Int)] {
+        var out = [loc[0]]
+        for i in 0..<(loc.count - 1) {
+            let (ax, ay) = loc[i], (bx, by) = loc[i + 1]
+            let n = max(1, (max(abs(bx - ax), abs(by - ay)) + 126) / 127)
+            for k in 1...n {
+                out.append((bx >= ax ? ax + (bx - ax) * k / n : ax - (ax - bx) * k / n,
+                            by >= ay ? ay + (by - ay) * k / n : ay - (ay - by) * k / n))
+            }
+        }
+        return out
+    }
+
+    static func records(_ cls: Int, _ loc: [(Int, Int)]) -> [[UInt8]] {
+        let pts = steps(loc)
+        var out: [[UInt8]] = []
+        var i = 0
+        while i < pts.count - 1 {
+            let chunk = Array(pts[i..<min(i + recPoints, pts.count)])
+            var b: [UInt8] = [UInt8(cls & 3), UInt8(chunk.count)]
+            b.le16(UInt16(bitPattern: Int16(chunk[0].0)))
+            b.le16(UInt16(bitPattern: Int16(chunk[0].1)))
+            for j in 1..<chunk.count {
+                b.append(UInt8(bitPattern: Int8(chunk[j].0 - chunk[j - 1].0)))
+                b.append(UInt8(bitPattern: Int8(chunk[j].1 - chunk[j - 1].1)))
+            }
+            out.append(b)
+            i += chunk.count - 1
+        }
+        return out
+    }
+
+    /// Major roads first, then streets, then alleys, as many records as fit the budget.
+    public static func tileData(_ lines: [Line], _ tx: Int, _ ty: Int, budget: Int = tileBytes) -> [UInt8] {
+        let pieces = tilePieces(lines, tx, ty)
+        var data: [UInt8] = []
+        for want in 0...2 {
+            for (cls, loc) in pieces where cls == want {
+                for r in records(cls, loc) where data.count + r.count <= budget { data += r }
+            }
+        }
+        return data
+    }
+
+    /// Records into message bodies of at most recMax bytes (a record never spans two).
+    public static func pack(_ data: [UInt8]) -> [[UInt8]] {
+        var out: [[UInt8]] = [], cur: [UInt8] = []
+        var i = 0
+        while i < data.count {
+            let n = 6 + 2 * (Int(data[i + 1]) - 1)
+            if cur.count + n > recMax {
+                out.append(cur)
+                cur = []
+            }
+            cur += data[i..<i + n]
+            i += n
+        }
+        if !cur.isEmpty || out.isEmpty { out.append(cur) }
+        return out
+    }
+
+    /// Back to (class, trip-frame points), as the watch reads them (tests).
+    public static func decode(_ data: [UInt8], _ tx: Int, _ ty: Int) -> [(cls: Int, pts: [(Int, Int)])] {
+        var out: [(cls: Int, pts: [(Int, Int)])] = []
+        var i = 0
+        func i16(_ k: Int) -> Int { Int(Int16(bitPattern: UInt16(data[k]) | UInt16(data[k + 1]) << 8)) }
+        while i + 6 <= data.count {
+            let cls = Int(data[i] & 3), n = Int(data[i + 1])
+            var x = i16(i + 2), y = i16(i + 4)
+            var pts = [(tx * tileM + x, ty * tileM + y)]
+            for k in 0..<max(0, n - 1) {
+                x += Int(Int8(bitPattern: data[i + 6 + 2 * k]))
+                y += Int(Int8(bitPattern: data[i + 7 + 2 * k]))
+                pts.append((tx * tileM + x, ty * tileM + y))
+            }
+            out.append((cls, pts))
+            i += 6 + 2 * (n - 1)
+        }
+        return out
+    }
+
+    /// The tiles the watch should hold, best first: the rider's own, then the nearest to the point leadM ahead.
+    public static func wanted(x: Double, y: Double, courseDeg: Double?, slots: Int) -> [Key] {
+        var px = x, py = y
+        if let c = courseDeg {
+            let t = c * .pi / 180
+            px = x + leadM * sin(t)
+            py = y + leadM * cos(t)
+        }
+        let me = tileOf(x, y), ahead = tileOf(px, py)
+        var cands = Set<Key>()
+        for i in -1...1 {
+            for j in -1...1 {
+                cands.insert(Key(me.tx + i, me.ty + j))
+                cands.insert(Key(ahead.tx + i, ahead.ty + j))
+            }
+        }
+        cands.remove(me)
+        let T = Double(tileM)
+        func score(_ k: Key) -> (Int, Int, Key) {
+            let cx = (Double(k.tx) + 0.5) * T, cy = (Double(k.ty) + 0.5) * T
+            let dx = max(Double(k.tx) * T - px, 0.0, px - Double(k.tx + 1) * T)
+            let dy = max(Double(k.ty) * T - py, 0.0, py - Double(k.ty + 1) * T)
+            return (rnd(hypot(dx, dy)), rnd(hypot(cx - px, cy - py)), k)
+        }
+        let sorted = cands.sorted { score($0) < score($1) }
+        return Array(([me] + sorted).prefix(max(1, slots)))
+    }
+
+    /// The route ahead (trip metres) simplified, whole metres, at most routeMax points.
+    public static func routePoints(_ route: [P]) -> [(Int, Int)] {
+        guard route.count >= 2 else { return [] }
+        var out: [(Int, Int)] = []
+        var done = 0.0
+        let pts = Osm.dp(route, simplifyM)
+        for (i, p) in pts.enumerated() {
+            if i > 0 { done += hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) }
+            let q = (rnd(p.x), rnd(p.y))
+            if out.last.map({ $0 != q }) ?? true { out.append(q) }
+            if done > routeAheadM || out.count == routeMax { break }
+        }
+        return out.count >= 2 ? out : []
+    }
+
+    /// Downloaded roads in the trip frame (union of downloads, duplicates dropped).
+    public struct World: Sendable {
+        public private(set) var origin: (lat: Double, lon: Double)?
+        public private(set) var org: UInt8 = 0
+        public private(set) var lines: [Line] = []
+        var keys = Set<[Int]>()
+        var cache: [Key: ([UInt8], UInt8)] = [:]
+
+        public init() {}
+
+        public func xy(_ lat: Double, _ lon: Double) -> P {
+            guard let o = origin else { return (0, 0) }
+            return Osm.enu(lat, lon, o.lat, o.lon)
+        }
+
+        public mutating func setOrigin(lat: Double, lon: Double) {
+            origin = (lat, lon)
+            org = org % 255 + 1
+            lines = []
+            keys = []
+            cache = [:]
+        }
+
+        static func key(_ cls: Int, _ pts: [P]) -> [Int] {
+            [cls, pts.count, Vector.rnd(pts[0].x), Vector.rnd(pts[0].y), Vector.rnd(pts[pts.count - 1].x),
+             Vector.rnd(pts[pts.count - 1].y)]
+        }
+
+        /// Ways from one download centred at (lat, lon); roads farther than keepM from it are forgotten.
+        public mutating func addWays(_ ways: [Way], lat: Double, lon: Double) {
+            if origin == nil { setOrigin(lat: lat, lon: lon) }
+            let c = xy(lat, lon)
+            let kept = lines.filter { l in
+                l.pts.map { ($0.x - c.x) * ($0.x - c.x) + ($0.y - c.y) * ($0.y - c.y) }.min()! <= Vector.keepM * Vector.keepM
+            }
+            if kept.count != lines.count {
+                lines = kept
+                keys = Set(kept.map { Self.key($0.cls, $0.pts) })
+            }
+            for w in ways {
+                let pts = Osm.dp(w.pts.map { xy($0.lat, $0.lon) }, Vector.simplifyM)
+                let k = Self.key(w.cls, pts)
+                if keys.contains(k) { continue }
+                keys.insert(k)
+                lines.append((w.cls, pts))
+            }
+            cache = [:]
+        }
+
+        public mutating func tile(_ k: Key) -> (data: [UInt8], ver: UInt8) {
+            if let c = cache[k] { return c }
+            let d = Vector.tileData(lines, k.tx, k.ty)
+            let v = (d, Vector.fnv8(d))
+            cache[k] = v
+            return v
+        }
+
+        /// The trip frame is this far from (lat, lon): a new one is due past ~20 km (the flat-earth error grows).
+        public func distance(lat: Double, lon: Double) -> Double {
+            let p = xy(lat, lon)
+            return hypot(p.x, p.y)
+        }
+    }
+
+    /// What goes to the watch: tiles into slots (one at a time), the pose, the route.
+    public struct Session: Sendable {
+        public var world = World()
+        /// From TILES_HELD; nil until the watch has said (old watch apps never do: no tiles then).
+        public private(set) var slots: [Slot]?
+        var pending: (key: Key, t: Double)?
+        var routeId: UInt8 = 0
+        var routeSent: (pts: [(Int, Int)], t: Double)?
+        public private(set) var tilesSent = 0
+
+        public init() {}
+
+        public mutating func held(_ h: TilesHeld) {
+            slots = h.org == world.org ? h.slots : h.slots.map { _ in Slot(tx: 0, ty: 0, ver: 0) }
+            pending = nil
+        }
+
+        /// The watch app restarted or the link came back: wait for its TILES_HELD again.
+        public mutating func forget() {
+            slots = nil
+            pending = nil
+            routeSent = nil
+        }
+
+        public var knowsWatch: Bool { slots != nil }
+
+        mutating func nextTile(x: Double, y: Double, course: Double?, t: Double) -> (Key, Int, [UInt8], UInt8)? {
+            guard let slots, world.origin != nil else { return nil }
+            if let p = pending, t - p.t < Vector.pendingS { return nil }
+            let want = Vector.wanted(x: x, y: y, courseDeg: course, slots: slots.count)
+            for k in want {
+                let (data, ver) = world.tile(k)
+                if data.isEmpty { continue }
+                let here = slots.indices.filter { slots[$0].tx == k.tx && slots[$0].ty == k.ty && slots[$0].ver != 0 }
+                if let h = here.first, slots[h].ver == ver { continue }
+                let slot: Int
+                if let h = here.first {
+                    slot = h
+                } else if let f = slots.indices.first(where: { slots[$0].ver == 0 }) {
+                    slot = f
+                } else if let s = slots.indices.first(where: { !want.contains(Key(slots[$0].tx, slots[$0].ty)) }) {
+                    slot = s
+                } else {
+                    return nil
+                }
+                return (k, slot, data, ver)
+            }
+            return nil
+        }
+
+        /// Tile (when one is due), pose, route (when it changed or every 10 s) for the rider at (x, y) trip metres.
+        public mutating func messages(_ enc: inout Encoder, x: Double, y: Double, course: Double?, speed: Double,
+                                      scale: Int, t: Double, route: [P] = [], ageMs: Int = 0) throws -> [Data] {
+            var out: [Data] = []
+            if let (k, slot, data, ver) = nextTile(x: x, y: y, course: course, t: t) {
+                out += try enc.tile(tx: k.tx, ty: k.ty, org: world.org, ver: ver, slot: slot, data)
+                pending = (k, t)
+                slots?[slot] = Slot(tx: k.tx, ty: k.ty, ver: ver) // TILES_HELD corrects it
+                tilesSent += 1
+            }
+            guard world.origin != nil else { return out }
+            let head = ((Vector.rnd((course ?? 0) * 10) % 3600) + 3600) % 3600
+            out.append(try enc.pose(org: world.org, xDm: Vector.rnd(x * 10), yDm: Vector.rnd(y * 10), headDdeg: head,
+                                    speedCms: Vector.rnd(speed * 100), ageMs: ageMs, scaleM: scale))
+            let pts = Vector.routePoints(route)
+            let same = routeSent.map { $0.pts.elementsEqual(pts, by: ==) } ?? false
+            if routeSent == nil || !same || t - routeSent!.t >= 10 {
+                if !same { routeId = routeId % 255 + 1 }
+                out += try enc.route(org: world.org, id: routeId, pts)
+                routeSent = (pts, t)
+            }
+            return out
+        }
+    }
+}

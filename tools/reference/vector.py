@@ -1,0 +1,356 @@
+"""Vector map 1.0: the watch draws the roads itself (reference for NavCore Vector.swift, contract v0.5).
+
+The phone keeps a trip frame (metres east/north of the first position, the "origin") and cuts the downloaded
+OpenStreetMap roads into 1024 m square tiles. Each tile goes to the watch once, into a slot the phone picks (the
+watch says how many slots it has and what each holds: TILES_HELD). After that the phone sends only where the rider
+is and which way they ride (POSE, about once a second) and the route ahead (ROUTE). The watch moves the rider on by
+speed between poses and draws the stored roads around them, heading-up. Google (or Apple) still gives the turn,
+the metres and the street name; only the map's geometry comes from here.
+
+Tile records (packed, little endian): cls u8 (0 major, 1 street, 2 alley), n u8, x0 i16, y0 i16 (metres from the
+tile's south-west corner), then n - 1 steps dx i8, dy i8 (metres). A line crossing a tile's edge is cut exactly
+at it, so neighbouring tiles join. Same order of work and rounding (floor(v + 0.5)) as the Swift twin.
+"""
+from __future__ import annotations
+
+import math
+
+import osm
+
+TILE_M = 1024
+TILE_BYTES = 8192          # one watch slot
+REC_MAX = 115              # 128 - 4 header - 9 tile header
+REC_POINTS = (REC_MAX - 6) // 2 + 1   # 55
+SIMPLIFY_M = 2.0
+KEEP_M = 5000.0            # downloaded roads farther than this from the newest download are forgotten
+LEAD_M = 300.0             # tiles are chosen around the point this far ahead of a moving rider
+ROUTE_MAX = 108            # watch buffer: 4 messages of 27 points
+ROUTE_PER_MSG = 27         # (128 - 4 header - 13 route header) / 4
+ROUTE_AHEAD_M = 900.0      # route drawn at most this far ahead
+DEFAULT_SLOTS = 4
+PENDING_S = 15.0           # a tile with no TILES_HELD after it is sent again after this long
+
+MAJOR = ("motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link", "primary_link", "secondary_link")
+STREET = ("tertiary", "tertiary_link", "unclassified", "residential", "living_street", "road")
+
+
+def rnd(v: float) -> int:
+    return int(math.floor(v + 0.5))
+
+
+def classify(highway: str | None) -> int:
+    if highway in MAJOR:
+        return 0
+    if highway in STREET:
+        return 1
+    return 2
+
+
+def parse_overpass_classed(js: dict) -> list[tuple[int, list[tuple[float, float]]]]:
+    out = []
+    for el in js.get("elements", []):
+        pts = [(p["lat"], p["lon"]) for p in (el.get("geometry") or []) if p]
+        if el.get("type") == "way" and len(pts) >= 2:
+            out.append((classify((el.get("tags") or {}).get("highway")), pts))
+    return out
+
+
+def fnv8(data: bytes) -> int:
+    """A tile's version: FNV-1a 32 of its bytes folded to 1..255 (0 = empty slot)."""
+    h = 0x811C9DC5
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    v = (h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) & 0xFF
+    return v or 1
+
+
+def _clip(a, b, x0, y0, x1, y1):
+    """Liang-Barsky: the part of segment a-b inside the box, or None."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, a[0] - x0), (dx, x1 - a[0]), (-dy, a[1] - y0), (dy, y1 - a[1])):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        r = q / p
+        if p < 0:
+            if r > t1:
+                return None
+            if r > t0:
+                t0 = r
+        else:
+            if r < t0:
+                return None
+            if r < t1:
+                t1 = r
+    return (a[0] + t0 * dx, a[1] + t0 * dy), (a[0] + t1 * dx, a[1] + t1 * dy), t0 > 0, t1 < 1
+
+
+def tile_of(x: float, y: float) -> tuple[int, int]:
+    return math.floor(x / TILE_M), math.floor(y / TILE_M)
+
+
+def tile_pieces(lines, tx: int, ty: int):
+    """(cls, local integer points) of every line inside tile (tx, ty), lines cut at the edges."""
+    x0, y0 = tx * TILE_M, ty * TILE_M
+    x1, y1 = x0 + TILE_M, y0 + TILE_M
+    out = []
+    for cls, pts in lines:
+        cur: list[tuple[float, float]] = []
+        for a, b in zip(pts, pts[1:]):
+            c = _clip(a, b, x0, y0, x1, y1)
+            if c is None:
+                if len(cur) >= 2:
+                    out.append((cls, cur))
+                cur = []
+                continue
+            p, q, cut_in, cut_out = c
+            if not cur or cut_in:
+                if len(cur) >= 2:
+                    out.append((cls, cur))
+                cur = [p]
+            cur.append(q)
+            if cut_out:
+                out.append((cls, cur))
+                cur = []
+        if len(cur) >= 2:
+            out.append((cls, cur))
+    res = []
+    for cls, pc in out:
+        loc: list[tuple[int, int]] = []
+        for x, y in pc:
+            q = (rnd(x - x0), rnd(y - y0))
+            if not loc or loc[-1] != q:
+                loc.append(q)
+        if len(loc) >= 2:
+            res.append((cls, loc))
+    return res
+
+
+def _steps(loc: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Points with no step longer than 127 m on either axis (long edges cut evenly)."""
+    out = [loc[0]]
+    for (ax, ay), (bx, by) in zip(loc, loc[1:]):
+        n = max(1, -(-max(abs(bx - ax), abs(by - ay)) // 127))
+        for k in range(1, n + 1):
+            out.append((ax + (bx - ax) * k // n if bx >= ax else ax - (ax - bx) * k // n,
+                        ay + (by - ay) * k // n if by >= ay else ay - (ay - by) * k // n))
+    return out
+
+
+def records(cls: int, loc: list[tuple[int, int]]) -> list[bytes]:
+    pts = _steps(loc)
+    out = []
+    i = 0
+    while i < len(pts) - 1:
+        chunk = pts[i:i + REC_POINTS]
+        b = bytearray([cls & 3, len(chunk)])
+        b += chunk[0][0].to_bytes(2, "little", signed=True) + chunk[0][1].to_bytes(2, "little", signed=True)
+        for (ax, ay), (bx, by) in zip(chunk, chunk[1:]):
+            b += (bx - ax).to_bytes(1, "little", signed=True) + (by - ay).to_bytes(1, "little", signed=True)
+        out.append(bytes(b))
+        i += len(chunk) - 1
+    return out
+
+
+def tile_data(lines, tx: int, ty: int, budget: int = TILE_BYTES) -> bytes:
+    """The tile's records, major roads first, then streets, then alleys, as many as fit the budget."""
+    pieces = tile_pieces(lines, tx, ty)
+    data = bytearray()
+    for want in (0, 1, 2):
+        for cls, loc in pieces:
+            if cls != want:
+                continue
+            for r in records(cls, loc):
+                if len(data) + len(r) <= budget:
+                    data += r
+    return bytes(data)
+
+
+def pack(data: bytes) -> list[bytes]:
+    """Records into message bodies of at most REC_MAX bytes (a record never spans two)."""
+    out, cur, i = [], bytearray(), 0
+    while i < len(data):
+        n = 6 + 2 * (data[i + 1] - 1)
+        if len(cur) + n > REC_MAX:
+            out.append(bytes(cur))
+            cur = bytearray()
+        cur += data[i:i + n]
+        i += n
+    if cur or not out:
+        out.append(bytes(cur))
+    return out
+
+
+def decode(data: bytes, tx: int, ty: int) -> list[tuple[int, list[tuple[int, int]]]]:
+    """Back to (cls, trip-frame points): what the watch draws (tests)."""
+    out, i = [], 0
+    while i + 6 <= len(data):
+        cls, n = data[i] & 3, data[i + 1]
+        x = int.from_bytes(data[i + 2:i + 4], "little", signed=True)
+        y = int.from_bytes(data[i + 4:i + 6], "little", signed=True)
+        pts = [(tx * TILE_M + x, ty * TILE_M + y)]
+        for k in range(n - 1):
+            x += int.from_bytes(data[i + 6 + 2 * k:i + 7 + 2 * k], "little", signed=True)
+            y += int.from_bytes(data[i + 7 + 2 * k:i + 8 + 2 * k], "little", signed=True)
+            pts.append((tx * TILE_M + x, ty * TILE_M + y))
+        out.append((cls, pts))
+        i += 6 + 2 * (n - 1)
+    return out
+
+
+def wanted(x: float, y: float, course_deg: float | None, slots: int) -> list[tuple[int, int]]:
+    """The tiles the watch should hold, best first: the rider's own, then the nearest to the point LEAD_M ahead."""
+    px, py = x, y
+    if course_deg is not None:
+        t = math.radians(course_deg)
+        px, py = x + LEAD_M * math.sin(t), y + LEAD_M * math.cos(t)
+    me = tile_of(x, y)
+    ahead = tile_of(px, py)
+    cands = {(me[0] + i, me[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+    cands |= {(ahead[0] + i, ahead[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+    cands.discard(me)
+
+    def score(k):
+        cx, cy = (k[0] + 0.5) * TILE_M, (k[1] + 0.5) * TILE_M
+        # distance from the point ahead to the tile (0 inside it)
+        dx = max(k[0] * TILE_M - px, 0.0, px - (k[0] + 1) * TILE_M)
+        dy = max(k[1] * TILE_M - py, 0.0, py - (k[1] + 1) * TILE_M)
+        return (rnd(math.hypot(dx, dy)), rnd(math.hypot(cx - px, cy - py)), k)
+
+    return ([me] + sorted(cands, key=score))[:max(1, slots)]
+
+
+class World:
+    """Downloaded roads in the trip frame (union of downloads, duplicates dropped)."""
+
+    def __init__(self):
+        self.origin: tuple[float, float] | None = None
+        self.org = 0
+        self.lines: list[tuple[int, list[tuple[float, float]]]] = []
+        self.keys: set = set()
+        self.cache: dict = {}
+
+    def xy(self, lat: float, lon: float) -> tuple[float, float]:
+        return osm.enu(lat, lon, self.origin[0], self.origin[1])
+
+    def set_origin(self, lat: float, lon: float):
+        self.origin = (lat, lon)
+        self.org = self.org % 255 + 1
+        self.lines, self.keys, self.cache = [], set(), {}
+
+    def add_ways(self, ways, lat: float, lon: float):
+        """ways: (cls, [(lat, lon)]) from one download centred at (lat, lon)."""
+        if self.origin is None:
+            self.set_origin(lat, lon)
+        cx, cy = self.xy(lat, lon)
+        kept = [(c, p) for c, p in self.lines
+                if min((x - cx) ** 2 + (y - cy) ** 2 for x, y in p) <= KEEP_M ** 2]
+        if len(kept) != len(self.lines):
+            self.lines = kept
+            self.keys = {self._key(c, p) for c, p in kept}
+        for cls, ll in ways:
+            pts = osm._dp([self.xy(a, b) for a, b in ll], SIMPLIFY_M)
+            k = self._key(cls, pts)
+            if k in self.keys:
+                continue
+            self.keys.add(k)
+            self.lines.append((cls, pts))
+        self.cache = {}
+
+    @staticmethod
+    def _key(cls, pts):
+        return (cls, len(pts), rnd(pts[0][0]), rnd(pts[0][1]), rnd(pts[-1][0]), rnd(pts[-1][1]))
+
+    def tile(self, k: tuple[int, int]) -> tuple[bytes, int]:
+        if k not in self.cache:
+            d = tile_data(self.lines, k[0], k[1])
+            self.cache[k] = (d, fnv8(d))
+        return self.cache[k]
+
+
+class Session:
+    """What goes to the watch: tiles into slots (one at a time), the pose, the route."""
+
+    def __init__(self, world: World):
+        self.world = world
+        self.slots: list[tuple[int, int, int]] | None = None   # (tx, ty, ver) per slot from TILES_HELD; None: unknown
+        self.pending: tuple[tuple[int, int], float] | None = None
+        self.route_id = 0
+        self.route_sent: tuple[list[tuple[int, int]], float] | None = None
+
+    def held(self, org: int, slots: list[tuple[int, int, int]]):
+        """TILES_HELD from the watch."""
+        self.slots = list(slots) if org == self.world.org else [(0, 0, 0)] * len(slots)
+        self.pending = None
+
+    def forget(self):
+        """The watch app restarted or the link came back: ask again."""
+        self.slots, self.pending, self.route_sent = None, None, None
+
+    def next_tile(self, x: float, y: float, course: float | None, t: float):
+        """(key, slot, data, ver) of the tile to send now, or None."""
+        if self.slots is None or self.world.origin is None:
+            return None
+        if self.pending and t - self.pending[1] < PENDING_S:
+            return None
+        want = wanted(x, y, course, len(self.slots))
+        for k in want:
+            data, ver = self.world.tile(k)
+            if not data:
+                continue
+            here = [i for i, s in enumerate(self.slots) if (s[0], s[1]) == k and s[2]]
+            if here and self.slots[here[0]][2] == ver:
+                continue
+            if here:
+                slot = here[0]
+            else:
+                free = [i for i, s in enumerate(self.slots) if s[2] == 0]
+                spare = [i for i, s in enumerate(self.slots) if (s[0], s[1]) not in want]
+                if free:
+                    slot = free[0]
+                elif spare:
+                    slot = spare[0]
+                else:
+                    return None
+            return k, slot, data, ver
+        return None
+
+    def messages(self, enc, x: float, y: float, course: float | None, speed: float, scale: int, t: float,
+                 route: list[tuple[float, float]] | None = None, age_ms: int = 0) -> list[bytes]:
+        out = []
+        nt = self.next_tile(x, y, course, t)
+        if nt:
+            k, slot, data, ver = nt
+            out += enc.tile(k[0], k[1], self.world.org, ver, slot, data)
+            self.pending = (k, t)
+            # assume it lands (TILES_HELD corrects it)
+            self.slots[slot] = (k[0], k[1], ver)
+        if self.world.origin is not None:
+            head = rnd((course or 0.0) * 10) % 3600
+            out.append(enc.pose(self.world.org, rnd(x * 10), rnd(y * 10), head, rnd(speed * 100), age_ms, scale))
+            pts = route_points(route or [])
+            if self.route_sent is None or self.route_sent[0] != pts or t - self.route_sent[1] >= 10:
+                if self.route_sent is None or self.route_sent[0] != pts:
+                    self.route_id = self.route_id % 255 + 1
+                out += enc.route(self.world.org, self.route_id, pts)
+                self.route_sent = (pts, t)
+        return out
+
+
+def route_points(route: list[tuple[float, float]]) -> list[tuple[int, int]]:
+    """The route ahead (trip metres) simplified, whole metres, at most ROUTE_MAX points."""
+    if len(route) < 2:
+        return []
+    out, done = [], 0.0
+    pts = osm._dp(route, SIMPLIFY_M)
+    for i, p in enumerate(pts):
+        if i:
+            done += math.dist(pts[i - 1], p)
+        q = (rnd(p[0]), rnd(p[1]))
+        if not out or out[-1] != q:
+            out.append(q)
+        if done > ROUTE_AHEAD_M or len(out) == ROUTE_MAX:
+            break
+    return out if len(out) >= 2 else []

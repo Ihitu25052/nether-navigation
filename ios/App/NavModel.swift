@@ -33,6 +33,8 @@ import UIKit
     @AppStorage("mapSource") var mapSource = "apple" {
         didSet { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil }
     }
+    /// Apple source: the watch draws the OpenStreetMap roads itself (1.0 vector map) under the route.
+    @AppStorage("appleVector") var appleVector = true
     @AppStorage("osmRoads") var osmRoads = true {
         didSet { if !osmRoads { screenGuidance.layer = Osm.Layer(); osmWays = 0; osmFit = nil } }
     }
@@ -69,6 +71,13 @@ import UIKit
     @Published private(set) var blendOn = false
     @Published private(set) var blendFitted = false
     private var osmFailedAt = Date.distantPast
+    /// 1.0 vector map: the trip frame, the tiles and what the watch holds.
+    private var vector = Vector.Session()
+    private var lastPose = Date.distantPast
+    private var lastQuery = Date.distantPast
+    private var vectorCourse: Double?
+    /// "3/4 ô trên đồng hồ" for Settings.
+    @Published private(set) var vectorInfo = "chưa có"
 
     let watch = WatchLink()
     var mode: MapKitProvider.Mode { MapKitProvider.Mode(rawValue: modeRaw) ?? .motorbike }
@@ -96,11 +105,18 @@ import UIKit
             guard let self else { return }
             sendSettings()
             screenGuidance.resendBase()
+            vector.forget()
         }
         watch.onConnected = { [weak self] in
             guard let self else { return }
             sendSettings()
             screenGuidance.resendBase()
+            vector.forget()
+        }
+        watch.onTilesHeld = { [weak self] h in
+            guard let self else { return }
+            vector.held(h)
+            updateVectorInfo()
         }
         if autoWatch { connectWatch() }
         screen.onFrame = { [weak self] png in
@@ -159,7 +175,7 @@ import UIKit
         screenGuidance.v04 = true
         screenGuidance.junctions = junctionView
         applyMapStyle()
-        let msgs = (try? screenGuidance.update(rep)) ?? []
+        var msgs = (try? screenGuidance.update(rep)) ?? []
         enc = screenGuidance.enc
         if blendOn != screenGuidance.blended { blendOn = screenGuidance.blended }
         if blendFitted != screenGuidance.blendFitted { blendFitted = screenGuidance.blendFitted }
@@ -167,6 +183,9 @@ import UIKit
             osmFit = f.ok ? "khớp \(Int(f.share * 100))% · lệch \(String(format: "%.1f", f.rms)) m" : "chưa khớp"
         }
         guard !msgs.isEmpty else { return }
+        if usesVector, let loc = location {
+            msgs += vectorMessages(at: loc, route: screenGuidance.routeAhead, scale: Int(screenGuidance.scaleUsed))
+        }
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
         road = screenGuidance.road
@@ -298,7 +317,7 @@ import UIKit
                                         : (lm.heading.map { $0.trueHeading >= 0 ? $0.trueHeading : $0.magneticHeading }),
                                     speed: loc.speed > 1.5 ? loc.speed : 0, at: loc.timestamp)
             // placed by GPS: download where the rider is going (the base ahead must be covered)
-            if mapStyle == "gps", loc.course >= 0, loc.speed > 1.5 {
+            if mapStyle == "gps" || mapStyle == "vector", loc.course >= 0, loc.speed > 1.5 {
                 let p = Osm.ahead(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, courseDeg: loc.course,
                                   m: Osm.leadM + 300)
                 fetchOsmIfNeeded(CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon))
@@ -317,9 +336,13 @@ import UIKit
         g.enc = enc
         g.alerter.preM = preM
         g.alerter.nowM = nowM
-        let msgs = (try? g.update(fix)) ?? []
+        var msgs = (try? g.update(fix)) ?? []
         enc = g.enc
         guidance = g
+        if usesVector {
+            fetchOsmIfNeeded(CLLocationCoordinate2D(latitude: fix.lat, longitude: fix.lon))
+            msgs += appleVectorMessages(g, fix: fix)
+        }
         let (_, next) = g.next()
         kind = next.kind
         distM = Int(max(0, next.s - g.s))
@@ -356,15 +379,72 @@ import UIKit
         return url
     }
 
+    // MARK: 1.0 vector map
+
+    /// The watch draws the roads itself: Google source with style "vector", or the Apple source with appleVector.
+    var usesVector: Bool { usesGoogleScreen ? mapStyle == "vector" : appleVector }
+
+    /// Tile (when due), pose (about once a second) and route for the rider at loc; QUERY while the watch has not
+    /// said what its tile slots hold (an older Nav on the watch never says: it then shows the route line only).
+    private func vectorMessages(at loc: CLLocation, route: [(lat: Double, lon: Double)], scale: Int,
+                                course: Double? = nil, speed: Double? = nil) -> [Data] {
+        guard vector.world.origin != nil, Date().timeIntervalSince(lastPose) >= 0.9 else { return [] }
+        lastPose = Date()
+        var out: [Data] = []
+        if !vector.knowsWatch, Date().timeIntervalSince(lastQuery) > 5, let q = try? enc.query() {
+            lastQuery = Date()
+            out.append(q)
+        }
+        let v = speed ?? max(0, loc.speed)
+        if let c = course { vectorCourse = c } else if loc.course >= 0, v > 1.5 { vectorCourse = loc.course }
+        let w = vector.world
+        let p = w.xy(loc.coordinate.latitude, loc.coordinate.longitude)
+        let age = Int(max(0, min(5, Date().timeIntervalSince(loc.timestamp))) * 1000)
+        let r = route.map { w.xy($0.lat, $0.lon) }
+        if let m = try? vector.messages(&enc, x: p.x, y: p.y, course: vectorCourse ?? loc.course, speed: v > 1.5 ? v : 0,
+                                        scale: scale, t: Date().timeIntervalSinceReferenceDate, route: r, ageMs: age) {
+            out += m
+        }
+        updateVectorInfo()
+        return out
+    }
+
+    /// Apple source (and Chạy thử): the course and route ahead come from Apple's route line.
+    private func appleVectorMessages(_ g: Guidance, fix: Fix) -> [Data] {
+        let a = g.line.at(g.s), b = g.line.at(g.s + 8)
+        let course = heading(a, b)
+        var route: [(lat: Double, lon: Double)] = []
+        var s = g.s
+        while s <= g.s + 900, s <= g.line.length {
+            let q = g.line.at(s)
+            route.append(g.proj.latlon(q.x, q.y))
+            s += 10
+        }
+        let loc = CLLocation(coordinate: CLLocationCoordinate2D(latitude: fix.lat, longitude: fix.lon), altitude: 0,
+                             horizontalAccuracy: fix.accuracy, verticalAccuracy: -1, course: course,
+                             speed: fix.speed ?? 0, timestamp: Date())
+        return vectorMessages(at: loc, route: route, scale: Int(ScreenGuidance.autoScale(dist: distM)), course: course,
+                              speed: fix.speed)
+    }
+
+    private func updateVectorInfo() {
+        let held = vector.slots.map { s in "\(s.filter { $0.ver != 0 }.count)/\(s.count) ô trên đồng hồ" }
+            ?? (vector.world.origin == nil ? "đang tải bản đồ" : "đồng hồ chưa trả lời (cần Nav v13)")
+        let info = "\(held) · đã gửi \(vector.tilesSent) ô · \(vector.world.lines.count) đường"
+        if info != vectorInfo { vectorInfo = info }
+    }
+
     /// "gps": Apple + OSM downloaded around the rider, sent to the watch once and moved by GPS.
     private func applyMapStyle() {
         screenGuidance.useScreen = mapStyle == "screen" || mapStyle == "blend"
         screenGuidance.useBlend = mapStyle == "blend"
         screenGuidance.placeByGps = mapStyle == "gps"
+        screenGuidance.vectorOnly = mapStyle == "vector"
     }
 
     private func fetchOsmIfNeeded(_ c: CLLocationCoordinate2D) {
         let wanted = mapStyle == "blend" || mapStyle == "gps" || (mapStyle == "roads" && osmRoads) || junctionView
+            || usesVector
         guard wanted, !osmFetching, Date().timeIntervalSince(osmFailedAt) > 30,
               screenGuidance.layer.needsFetch(lat: c.latitude, lon: c.longitude)
                 || (mapStyle == "blend" && screenGuidance.world == nil) else { return }
@@ -372,6 +452,13 @@ import UIKit
         let blend = mapStyle == "blend"
         let both = blend || mapStyle == "gps"
         let source = mapSource
+        if usesVector {
+            Task {
+                defer { osmFetching = false }
+                await fetchVector(c)
+            }
+            return
+        }
         Task {
             defer { osmFetching = false }
             var ways: [[(lat: Double, lon: Double)]] = []
@@ -402,6 +489,59 @@ import UIKit
             osmWays = ways.count
             osmFit = notes.joined(separator: "; ")
         }
+    }
+
+    /// 1.0 vector map: OpenStreetMap roads with their kind (major road, street, alley) into the trip frame; Apple's
+    /// roads (all as streets) only when OSM cannot be reached. The same roads serve the crossing and route ahead.
+    private func fetchVector(_ c: CLLocationCoordinate2D) async {
+        let (data, note0) = await overpassData(c)
+        var note = note0
+        var ways = data.flatMap { try? Vector.parseOverpassClassed($0) } ?? []
+        if ways.isEmpty {
+            if let a = try? await AppleSnapshot.roads(around: c, world: nil), !a.isEmpty {
+                ways = a.map { (cls: 1, pts: $0) }
+                note += "; dùng đường Apple"
+            }
+        }
+        guard !ways.isEmpty else {
+            osmFailedAt = Date()
+            osmFit = "không có bản đồ: " + note
+            return
+        }
+        // a new trip frame far from the old one (the flat-earth frame is good for ~20 km)
+        if vector.world.origin != nil, vector.world.distance(lat: c.latitude, lon: c.longitude) > 20000 {
+            vector.world.setOrigin(lat: c.latitude, lon: c.longitude)
+            vector.forget()
+        }
+        vector.world.addWays(ways, lat: c.latitude, lon: c.longitude)
+        screenGuidance.layer.setWays(ways.map(\.pts), lat: c.latitude, lon: c.longitude)
+        osmWays = ways.count
+        osmFit = note
+        updateVectorInfo()
+    }
+
+    /// The Overpass answer (JSON) for the roads around c, or nil and the reason when no server answers.
+    private func overpassData(_ c: CLLocationCoordinate2D) async -> (Data?, String) {
+        let q = Osm.overpassQuery(lat: c.latitude, lon: c.longitude)
+        let body = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
+        var problems: [String] = []
+        for host in ["overpass-api.de", "overpass.private.coffee", "maps.mail.ru/osm/tools/overpass"] {
+            do {
+                var req = URLRequest(url: URL(string: "https://\(host)/api/interpreter")!)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 60
+                req.setValue("NetherNav/1.0 (personal navigation, iOS)", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                req.httpBody = Data(("data=" + body).utf8)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { problems.append("\(host.prefix(14)): HTTP \(code)"); continue }
+                return (data, "OSM \(data.count / 1024) KB từ \(host.prefix(14))")
+            } catch {
+                problems.append("\(host.prefix(14)): \(error.localizedDescription)")
+            }
+        }
+        return (nil, "OSM không tải được: " + problems.joined(separator: "; "))
     }
 
     /// OpenStreetMap roads around c from the public Overpass servers (free); empty and the reason when none answers.

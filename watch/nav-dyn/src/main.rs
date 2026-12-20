@@ -2,6 +2,8 @@
 //! OpenStreetMap layer, v0.3 Google's shrunk map (SCREEN), turn beeps, buzzing until the turn (paused when standing),
 //! v0.4 (app 0.9) the picture turned/zoomed by the phone's MOTION, the map moved on between frames by the rider's
 //! speed, the junction view near a turn (JUNCTION), a countdown bar, the arrow centred when there are no metres.
+//! v0.5 (app 1.0, nav-dyn v13): the watch's own vector map: 1024 m tiles of roads kept in slots (TILE), the rider's
+//! position, heading and speed about once a second (POSE), the route ahead (ROUTE); drawn heading-up by the watch.
 //! Shows navigation pushed by a phone/host over the ABI 1.1 data channel (data contract v0):
 //! turn arrow + distance, a route-line mini map, wrist vibration with an off switch, and a
 //! NO DATA screen when updates stop. Original code; no external assets. Virtual lab only.
@@ -12,6 +14,7 @@ fn main() {}
 
 #[cfg(any(target_os = "none", wp2_sim))]
 mod device {
+    use cmf_wp2_app::memory::Memory;
     use cmf_wp2_app::{Api, BUTTON, CROWN, MESSAGE, MSG_MAX, PAUSE, RESUME, TOUCH_DOWN};
     use core::fmt::Write;
 
@@ -83,6 +86,26 @@ mod device {
     const T_MOTION: u8 = 0x0B; // contract v0.4
     const T_JUNCTION: u8 = 0x0C; // contract v0.4
     const MAX_BRANCHES: usize = 8;
+    const T_TILE: u8 = 0x0D; // contract v0.5
+    const T_POSE: u8 = 0x0E; // contract v0.5
+    const T_ROUTE: u8 = 0x0F; // contract v0.5
+    const T_HELD: u8 = 0x82; // contract v0.5, watch -> phone
+    /// Vector map tiles: 1024 m squares of the trip frame, one per slot (records as in tools/reference/vector.py).
+    const TILE_M: i32 = 1024;
+    const SLOT_BYTES: usize = 8192;
+    const MAX_SLOTS: usize = 16;
+    /// Without the loader's memory arena: this many slots in the image (32 KiB).
+    const STATIC_SLOTS: usize = 4;
+    static mut TILE_POOL: [u8; STATIC_SLOTS * SLOT_BYTES] = [0; STATIC_SLOTS * SLOT_BYTES];
+    const ROUTE_MAX: usize = 108;
+    static mut ROUTE_PTS: [(i32, i32); ROUTE_MAX] = [(0, 0); ROUTE_MAX];
+    static mut ROUTE_IN: [(i32, i32); ROUTE_MAX] = [(0, 0); ROUTE_MAX];
+    /// The rider moves on by speed for at most this long after a pose.
+    const POSE_GLIDE_MS: u32 = 3000;
+    /// Tiles whose centre is farther than this from the rider are not drawn (and the integer maths stays small).
+    const TILE_REACH_M: i32 = 2000;
+    // vector map colours: alleys, streets, major roads (dark map, the route on top in cyan)
+    const V_COLOURS: [u16; 3] = [0xedeb, 0x8411, 0x4229];
     /// The map moves on by the rider's speed for at most this long after the phone's last frame.
     const GLIDE_MS: u32 = 1500;
     /// Redraw period while the map moves on (4 a second).
@@ -208,6 +231,21 @@ mod device {
         moved_ms: u32,          // when the distance to the turn last shrank
         sound_on: bool,
         audio: i8, // 0 not opened, 1 open, -1 the loader cannot play sound (only vibration then)
+        // v0.5 vector map
+        pool: &'static mut [u8],
+        nslots: usize,
+        slots: [(i16, i16, u8, u16); MAX_SLOTS], // tx, ty, ver (0 = empty), bytes
+        t_org: u8,
+        in_slot: usize, // slot being received (usize::MAX: none)
+        in_key: (i16, i16, u8),
+        in_part: usize,
+        pose: (u8, i32, i32, i32, i32, i32), // org, x dm, y dm, heading 1/10 degree, speed cm/s, scale m
+        pose_ms: u32,                        // when the phone's fix was taken (watch clock)
+        route: &'static mut [(i32, i32); ROUTE_MAX],
+        route_in: &'static mut [(i32, i32); ROUTE_MAX],
+        nroute: usize,
+        nroute_in: usize,
+        route_key: (u8, u8, usize), // id, parts, next part being received (usize::MAX: none)
     }
 
     fn le16(b: &[u8], i: usize) -> u16 { u16::from_le_bytes([b[i], b[i + 1]]) }
@@ -398,8 +436,9 @@ mod device {
         }
 
         fn gliding(&self, api: &Api) -> bool {
-            self.mode > 0 && self.speed_cms >= 100 && !self.stale
-                && api.now().wrapping_sub(self.seen_ms) < GLIDE_MS + GLIDE_STEP_MS
+            self.mode > 0 && !self.stale
+                && ((self.speed_cms >= 100 && api.now().wrapping_sub(self.seen_ms) < GLIDE_MS + GLIDE_STEP_MS)
+                    || (self.pose.4 >= 100 && api.now().wrapping_sub(self.pose_ms) < POSE_GLIDE_MS + GLIDE_STEP_MS))
         }
 
         fn segment_px(&self, api: &Api, (x0, y0): (i32, i32), (x1, y1): (i32, i32), half: i32, c: u16) {
@@ -566,7 +605,119 @@ mod device {
             self.footer(api);
         }
 
+        /// The vector map can be drawn: tiles of this trip, a fresh pose.
+        fn vector_fresh(&self, api: &Api) -> bool {
+            !self.stale && self.pose.0 == self.t_org && self.pose.5 > 0
+                && api.now().wrapping_sub(self.pose_ms) < ROADS_MS + POSE_GLIDE_MS
+                && self.slots[..self.nslots].iter().any(|s| s.2 != 0)
+        }
+
+        /// The rider now (decimetres, trip frame): the pose moved on by speed along the heading.
+        fn rider_dm(&self, api: &Api) -> (i32, i32) {
+            let (_, x, y, h, v, _) = self.pose;
+            if v < 100 { return (x, y); }
+            let dt = api.now().wrapping_sub(self.pose_ms).min(POSE_GLIDE_MS) as i32;
+            let d = v * dt / 10000; // dm
+            let (sn, cs) = sin_cos((h + 5) / 10);
+            (x + d * sn / 16384, y + d * cs / 16384)
+        }
+
+        /// TILES_HELD: what each slot holds, for the phone to choose the next tile and its slot.
+        fn send_held(&self, api: &Api) {
+            let mut b = [0u8; 3 + 5 * MAX_SLOTS];
+            b[0] = T_HELD;
+            b[1] = self.t_org;
+            b[2] = self.nslots as u8;
+            for (i, s) in self.slots[..self.nslots].iter().enumerate() {
+                let o = 3 + 5 * i;
+                b[o..o + 2].copy_from_slice(&s.0.to_le_bytes());
+                b[o + 2..o + 4].copy_from_slice(&s.1.to_le_bytes());
+                b[o + 4] = s.2;
+            }
+            let _ = api.send(&b[..3 + 5 * self.nslots]);
+        }
+
+        /// Another trip frame: every tile and the route belong to the old one.
+        fn new_trip(&mut self, org: u8) {
+            self.t_org = org;
+            for s in self.slots.iter_mut() { *s = (0, 0, 0, 0); }
+            self.in_slot = usize::MAX;
+            self.nroute = 0;
+        }
+
+        /// Heading-up vector map: alleys, streets, major roads, the route, the rider, north on the rim.
+        fn draw_vector(&self, api: &Api) {
+            let (rx, ry) = self.rider_dm(api);
+            let (sn, cs) = sin_cos((self.pose.3 + 5) / 10);
+            let s10 = self.pose.5.max(1) * 10; // dm across MAP_PX
+            let to_px = |wx: i32, wy: i32| -> (i32, i32) {
+                let (dx, dy) = (wx * 10 - rx, wy * 10 - ry);
+                let xr = (dx * cs - dy * sn) >> 14;
+                let yf = (dx * sn + dy * cs) >> 14;
+                (ME_X + xr * MAP_PX / s10, ME_Y - yf * MAP_PX / s10)
+            };
+            let sc = self.pose.5;
+            // road widths (half, px) by class at this scale
+            let halves: [i32; 3] = if sc <= 300 { [3, 2, 1] } else if sc <= 500 { [2, 1, 1] } else { [2, 1, 0] };
+            let reach = TILE_REACH_M * 10;
+            for cls in [2u8, 1, 0] {
+                for i in 0..self.nslots {
+                    let (tx, ty, ver, len) = self.slots[i];
+                    if ver == 0 { continue; }
+                    let (ox, oy) = (tx as i32 * TILE_M, ty as i32 * TILE_M);
+                    let (cx, cy) = ((ox + TILE_M / 2) * 10 - rx, (oy + TILE_M / 2) * 10 - ry);
+                    if cx.abs() > reach || cy.abs() > reach { continue; }
+                    let d = &self.pool[i * SLOT_BYTES..i * SLOT_BYTES + len as usize];
+                    let mut k = 0usize;
+                    while k + 6 <= d.len() {
+                        let (c, n) = (d[k] & 3, d[k + 1] as usize);
+                        let end = k + 6 + 2 * n.saturating_sub(1);
+                        if end > d.len() { break; }
+                        if c == cls {
+                            let (mut x, mut y) = (le16(d, k + 2) as i16 as i32, le16(d, k + 4) as i16 as i32);
+                            let mut a = to_px(ox + x, oy + y);
+                            for j in 1..n {
+                                x += d[k + 4 + 2 * j] as i8 as i32;
+                                y += d[k + 5 + 2 * j] as i8 as i32;
+                                let b = to_px(ox + x, oy + y);
+                                self.line_px(api, a, b, halves[cls as usize], V_COLOURS[cls as usize]);
+                                a = b;
+                            }
+                        }
+                        k = end;
+                    }
+                }
+            }
+            for i in 1..self.nroute {
+                let (a, b) = (self.route[i - 1], self.route[i]);
+                self.line_px(api, to_px(a.0, a.1), to_px(b.0, b.1), if sc <= 300 { 4 } else { 3 }, CYAN);
+            }
+            // north on the rim
+            let (nx, ny) = (MAP_CX - 188 * sn / 16384, MAP_CY - 188 * cs / 16384);
+            if ny < FOOT_Y as i32 - 20 { api.text(nx as i16 - 8, ny as i16 - 10, "N", RED); }
+            for i in 0..16i16 { api.rect(ME_X as i16 - i / 2 - 1, ME_Y as i16 - 9 + i, (i + 3) as u16, 1, BLACK); }
+            self.rider(api);
+            self.footer(api);
+        }
+
+        /// A road from a to b, 2 half + 1 px wide, clipped to the round map (squares every half px, at least 1).
+        fn line_px(&self, api: &Api, (x0, y0): (i32, i32), (x1, y1): (i32, i32), half: i32, c: u16) {
+            const R: i32 = 206;
+            if (x0 < MAP_CX - R && x1 < MAP_CX - R) || (x0 > MAP_CX + R && x1 > MAP_CX + R)
+                || (y0 < MAP_CY - R && y1 < MAP_CY - R) || (y0 > MAP_CY + R && y1 > MAP_CY + R) { return; }
+            let step = half.max(1);
+            let steps = ((x1 - x0).abs().max((y1 - y0).abs()) / step + 1).min(600);
+            let side = (2 * half + 1) as u16;
+            for k in 0..=steps {
+                let x = x0 + (x1 - x0) * k / steps;
+                let y = y0 + (y1 - y0) * k / steps;
+                let (dx, dy) = (x - MAP_CX, y - MAP_CY);
+                if dx * dx + dy * dy <= MAP_R2 && y + half < FOOT_Y as i32 { api.rect((x - half) as i16, (y - half) as i16, side, side, c); }
+            }
+        }
+
         fn draw_map(&self, api: &Api, rings: bool) {
+            if self.vector_fresh(api) { return self.draw_vector(api); }
             if self.junction_fresh(api) { return self.draw_junction(api); }
             if self.screen_fresh(api) { return self.draw_screen(api); }
             let c = if self.stale { GREY } else { CYAN };
@@ -728,7 +879,7 @@ mod device {
                 center(api, 272, "PHONE", WHITE);
             } else if self.mode == 3 && self.map_ready {
                 self.draw_radar(api);
-            } else if self.mode > 0 && (self.map_ready || self.screen_fresh(api)) {
+            } else if self.mode > 0 && (self.map_ready || self.screen_fresh(api) || self.vector_fresh(api)) {
                 self.draw_map(api, self.mode == 2);
             } else {
                 self.draw_turn(api);
@@ -950,6 +1101,65 @@ mod device {
                     self.j_ms = api.now();
                     self.mode > 0 && self.dist != NO_DIST && self.dist <= JUNCTION_M
                 }
+                T_TILE if body.len() >= 9 => {
+                    let (tx, ty) = (le16(body, 0) as i16, le16(body, 2) as i16);
+                    let (org, ver, slot, part, parts) = (body[4], body[5], body[6] as usize, body[7] as usize, body[8] as usize);
+                    if org != self.t_org { self.new_trip(org); }
+                    if part == 0 {
+                        self.in_slot = usize::MAX;
+                        if slot < self.nslots {
+                            self.in_slot = slot;
+                            self.in_key = (tx, ty, ver);
+                            self.in_part = 0;
+                            self.slots[slot] = (tx, ty, 0, 0);
+                        }
+                    }
+                    if self.in_slot == usize::MAX || part != self.in_part || self.in_key != (tx, ty, ver) { return false; }
+                    let s = self.in_slot;
+                    let (len, rec) = (self.slots[s].3 as usize, &body[9..]);
+                    if len + rec.len() <= SLOT_BYTES {
+                        self.pool[s * SLOT_BYTES + len..s * SLOT_BYTES + len + rec.len()].copy_from_slice(rec);
+                        self.slots[s].3 = (len + rec.len()) as u16;
+                    }
+                    self.in_part += 1;
+                    if parts > 0 && self.in_part == parts {
+                        self.slots[s].2 = ver.max(1);
+                        self.in_slot = usize::MAX;
+                        self.send_held(api);
+                        return self.mode > 0 && self.vector_fresh(api);
+                    }
+                    false
+                }
+                T_POSE if body.len() >= 18 => {
+                    let org = body[0];
+                    if org != self.t_org { self.new_trip(org); self.send_held(api); }
+                    self.pose = (org, le32(body, 1) as i32, le32(body, 5) as i32, le16(body, 9) as i32 % 3600,
+                                 le16(body, 11) as i32, (le16(body, 15) as i32).max(1));
+                    self.pose_ms = api.now().wrapping_sub(le16(body, 13) as u32);
+                    self.mode > 0 && self.vector_fresh(api)
+                }
+                T_ROUTE if body.len() >= 13 => {
+                    let (org, id, part, parts) = (body[0], body[1], body[2] as usize, body[3] as usize);
+                    let n = (body[4] as usize).min((body.len() - 13) / 4);
+                    if org != self.t_org { return false; }
+                    if part == 0 { self.route_key = (id, parts as u8, 0); self.nroute_in = 0; }
+                    if self.route_key.0 != id || self.route_key.2 != part { return false; }
+                    let (bx, by) = (le32(body, 5) as i32, le32(body, 9) as i32);
+                    for i in 0..n {
+                        if self.nroute_in < ROUTE_MAX {
+                            let o = 13 + 4 * i;
+                            self.route_in[self.nroute_in] = (bx + le16(body, o) as i16 as i32, by + le16(body, o + 2) as i16 as i32);
+                            self.nroute_in += 1;
+                        }
+                    }
+                    self.route_key.2 += 1;
+                    if parts > 0 && self.route_key.2 == parts {
+                        core::mem::swap(&mut self.route, &mut self.route_in);
+                        self.nroute = self.nroute_in;
+                        self.route_key.2 = usize::MAX;
+                    }
+                    false // the next pose redraws
+                }
                 T_ALERT if !body.is_empty() => { self.alert(api, body[0]); false }
                 T_STATUS if body.len() >= 7 => {
                     self.state = body[0]; self.eta_min = le16(body, 1); self.remain_m = le32(body, 3);
@@ -1004,7 +1214,19 @@ mod device {
             j_id: 0, j_n: 0, j_exit: 0, j_angles: [0; MAX_BRANCHES], j_ms: 0, drawn_ms: 0, glide: 0,
             scale_m: 300, vibrate_on: true, stale: false, last_ms: api.now(), mode: 0,
             played: 0, suppressed: 0, failed: 0, msgs: 0, pattern: &[], step: 0, step_end: 0, buzz_from: None, buzz_paused: false, moved_ms: 0, sound_on: true, audio: 0,
+            pool: unsafe { &mut *&raw mut TILE_POOL }, nslots: STATIC_SLOTS, slots: [(0, 0, 0, 0); MAX_SLOTS],
+            t_org: 0, in_slot: usize::MAX, in_key: (0, 0, 0), in_part: 0, pose: (0, 0, 0, 0, 0, 0), pose_ms: 0,
+            route: unsafe { &mut *&raw mut ROUTE_PTS }, route_in: unsafe { &mut *&raw mut ROUTE_IN },
+            nroute: 0, nroute_in: 0, route_key: (0, 0, usize::MAX),
         };
+        // more tile slots from the loader's memory arena when it has one (held until the app ends)
+        if let Ok(m) = Memory::open(api) {
+            if let Ok(a) = m.take(STATIC_SLOTS * SLOT_BYTES * 2..=MAX_SLOTS * SLOT_BYTES) {
+                let (p, len) = a.into_raw_parts();
+                nav.nslots = (len / SLOT_BYTES).min(MAX_SLOTS);
+                nav.pool = unsafe { core::slice::from_raw_parts_mut(p, nav.nslots * SLOT_BYTES) };
+            }
+        }
         let mut stored = [0u8; 8];
         let got = api.load(&mut stored);
         if got >= 3 && stored[0] == b'N' && (stored[1] == 1 || stored[1] == 2) { nav.vibrate_on = stored[2] != 0; }
@@ -1012,6 +1234,7 @@ mod device {
         fill_tone();
         api.keep_screen_on(true);
         nav.draw(api);
+        nav.send_held(api);
         let mut buf = [0u8; MSG_MAX];
         loop {
             let motor_wait = nav.motor_tick(api);
@@ -1045,6 +1268,7 @@ mod device {
                 let mut copy = [0u8; MSG_MAX];
                 copy[..len].copy_from_slice(m);
                 nav.msgs = nav.msgs.wrapping_add(1);
+                if copy[0] == T_QUERY { nav.send_held(api); } // v0.5: the phone asks what the tile slots hold
                 if copy[0] != T_QUERY {
                     // QUERY only asks for an ACK: it is not navigation data and does not clear NO DATA.
                     nav.last_ms = api.now();
