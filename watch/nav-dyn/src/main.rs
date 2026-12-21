@@ -833,7 +833,16 @@ mod device {
                 let x = x0 + (x1 - x0) * k / steps;
                 let y = y0 + (y1 - y0) * k / steps;
                 let (dx, dy) = (x - MAP_CX, y - MAP_CY);
-                if dx * dx + dy * dy <= MAP_R2 && y + half < FOOT_Y as i32 { api.rect((x - half) as i16, (y - half) as i16, side, side, c); }
+                if dx * dx + dy * dy > MAP_R2 || y + half >= FOOT_Y as i32 { continue; }
+                if half < 3 {
+                    api.rect((x - half) as i16, (y - half) as i16, side, side, c);
+                } else {
+                    // wide bands: a round brush, so diagonal roads keep smooth edges (no square steps)
+                    for r in -half..=half {
+                        let w = isqrt((half * half + half - r * r) as i64) as i32;
+                        api.rect((x - w) as i16, (y + r) as i16, (2 * w + 1) as u16, 1, c);
+                    }
+                }
             }
         }
 

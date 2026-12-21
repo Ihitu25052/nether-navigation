@@ -6,7 +6,7 @@ Chưa cài lên đồng hồ thật.
 
 v15 (app 1.2): khi gần (thang ≤ 300 m) đường vẽ thành dải có viền: vẽ viền của mọi đường trước rồi mới tô ruột,
 nên chỗ giao nhau liền mạch; to nhỏ theo cấp (đường lớn cam, phố xám sáng, ngõ xám), tuyến cyan có viền đen ở trên cùng.
-Gói: `scripts/build-app nav-dyn 15` (111 649 B, sha256 5b3af9a7…818c).
+Gói: `scripts/build-app nav-dyn 15` (111769 B, sha256 20275677…367e). Dải rộng dùng bút tròn (mép đường chéo không bị bậc thang).
 
 v14 (app 1.1): dòng chỉ dẫn tiếng Việt ở trên cùng (contract v0.6: GUIDE 0x10, UTF-8 ≤ 120 byte), vẽ bằng phông riêng
 của app (Inter SemiBold 22 px, 2 bit/điểm, `src/vi_font.rs` tạo bởi `tools/font/make_vi_font.py`; xem trước bằng
