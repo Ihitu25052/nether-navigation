@@ -80,6 +80,8 @@ import UIKit
     /// OpenFreeMap: the tile URL template (from its TileJSON) and the roads of the z14 tiles already downloaded
     private var ofmTemplate: String?
     private var ofmTiles: [String: [Vector.Way]] = [:]
+    /// Street names per OpenFreeMap tile (transportation_name), for the banner's street (RoadNames).
+    private var ofmNames: [String: [(names: [String], pts: [(lat: Double, lon: Double)])]] = [:]
     private var routeFromGoogle = false
     private var lastGuide = ""
     private var lastGuideAt = Date.distantPast
@@ -483,7 +485,7 @@ import UIKit
         let held = vector.slots.map { s in "\(s.filter { $0.ver != 0 }.count)/\(s.count) ô trên đồng hồ" }
             ?? (vector.world.origin == nil ? "đang tải bản đồ" : "đồng hồ chưa trả lời (cần Nav v13)")
         let src = (vectorRoadsFromApple ? " (Apple)" : vectorHasOsm ? " (OSM)" : "")
-            + (routeFromGoogle ? " · tuyến theo Google" : "")
+            + (routeFromGoogle ? " · tuyến theo Google" + (screenGuidance.fusedShare.map { " (bám bản đồ \(Int($0 * 100))%)" } ?? "") : "")
         let info = "\(held) · đã gửi \(vector.tilesSent) ô · \(vector.world.lines.count) đường\(src)"
         if info != vectorInfo { vectorInfo = info }
     }
@@ -619,9 +621,12 @@ import UIKit
                 let d = Osm.enu(m.lat, m.lon, c.latitude, c.longitude)
                 return hypot(d.x, d.y) < 6000
             }
+            ofmNames = ofmNames.filter { key, _ in ofmTiles[key] != nil }
+            var named: [(names: [String], pts: [(lat: Double, lon: Double)])] = []
+            defer { if !named.isEmpty { screenGuidance.namedRoads = named } }
             for k in Mvt.tilesAround(lat: c.latitude, lon: c.longitude) {
                 let key = "\(k.x)/\(k.y)"
-                if let w = ofmTiles[key] { ways += w; continue }
+                if let w = ofmTiles[key] { ways += w; named += ofmNames[key] ?? []; continue }
                 guard let url = URL(string: Mvt.tileURL(t, z: Mvt.zoom, x: k.x, y: k.y)) else { continue }
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 30
@@ -634,6 +639,9 @@ import UIKit
                 let w = try Mvt.decodeRoads(d, z: Mvt.zoom, x: k.x, y: k.y)
                 ofmTiles[key] = w
                 ways += w
+                let nm = (try? Mvt.decodeNames(d, z: Mvt.zoom, x: k.x, y: k.y)) ?? []
+                ofmNames[key] = nm
+                named += nm
                 n += 1
                 kb += d.count / 1024
             }

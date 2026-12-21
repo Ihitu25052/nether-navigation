@@ -30,6 +30,11 @@ class Mvt(unittest.TestCase):
         self.assertAlmostEqual(lat, 21.0285, places=6)
         self.assertAlmostEqual(lon, 105.8542, places=6)
 
+    def test_names(self):
+        names = mvt.decode_names(self.data, self.g["z"], self.g["x"], self.g["y"])
+        self.assertEqual([n for n, _ in names], [["Кольская улица", "Kolskaya"], ["Енисейская улица"]])
+        self.assertEqual([[n, [[round(a, 9), round(b, 9)] for a, b in p]] for n, p in names], self.g["names"])
+
     def test_url(self):
         self.assertEqual(mvt.tile_url("https://t/p/v1/{z}/{x}/{y}.pbf", 14, 1, 2), "https://t/p/v1/14/1/2.pbf")
 

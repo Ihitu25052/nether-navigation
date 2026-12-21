@@ -72,6 +72,16 @@ public struct ScreenGuidance: Sendable {
     /// The crossing of the next turn on the downloaded roads (Junction.find), when found.
     public private(set) var junction: Junction.Found?
     var junctionGraph: (origin: (lat: Double, lon: Double), count: Int, graph: Junction.Graph)?
+    /// The downloaded roads in metres around layer.fetchedAt (built with the graph): Google's route is put onto them.
+    var roadLines: [[Junction.P]] = []
+    /// Street names of the downloaded map (OpenFreeMap transportation_name), set by the app with the roads: the
+    /// banner's street picks the crossing's branch (Master, 2026-12-21).
+    public var namedRoads: [(names: [String], pts: [(lat: Double, lon: Double)])] = [] {
+        didSet { namedENU = nil }
+    }
+    var namedENU: (origin: (lat: Double, lon: Double), lines: [(names: [String], line: [RoadNames.P])])?
+    /// Share of Google's route on map roads after fuseRoute (for the app's info line); nil without a fused route.
+    public private(set) var fusedShare: Double?
     var junctionSent: (id: UInt8, angles: [Int], exit: Int)?
     var junctionId: UInt8 = 0
     /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
@@ -234,6 +244,7 @@ public struct ScreenGuidance: Sendable {
         guard let origin = layer.fetchedAt, !layer.ways.isEmpty else { return nil }
         if junctionGraph == nil || junctionGraph!.origin != origin || junctionGraph!.count != layer.ways.count {
             let lines = layer.ways.map { $0.map { Osm.enu($0.lat, $0.lon, origin.lat, origin.lon) } }
+            roadLines = lines
             junctionGraph = (origin, layer.ways.count, Junction.Graph(lines))
         }
         return junctionGraph!.graph
@@ -245,8 +256,27 @@ public struct ScreenGuidance: Sendable {
               roadGraph() != nil
         else { return nil }
         let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        if namedENU == nil || namedENU!.origin != origin {
+            namedENU = (origin, namedRoads.map { r -> (names: [String], line: [RoadNames.P]) in
+                (names: r.names, line: r.pts.map { q -> RoadNames.P in let e = Osm.enu(q.lat, q.lon, origin.lat, origin.lon); return (x: e.x, y: e.y) })
+            })
+        }
         return Junction.find(junctionGraph!.graph, rider: (p.x, p.y), courseDeg: movingCourse ?? rider.course,
-                             kind: kind, distM: Double(d))
+                             kind: kind, distM: Double(d), onStreet: RoadNames.onStreet(road, namedENU!.lines))
+    }
+
+    /// Google's route (lat, lon) put onto the downloaded roads (Vector.fuseRoute): on a map road it follows that road,
+    /// where the map has none it keeps its place to the anchors around it. As read when there are no roads.
+    mutating func fusedRoute(_ line: [(lat: Double, lon: Double)]) -> [(lat: Double, lon: Double)] {
+        guard line.count >= 2, let origin = layer.fetchedAt, roadGraph() != nil, !roadLines.isEmpty else {
+            fusedShare = nil
+            return line
+        }
+        let kx = Osm.earthR * cos(origin.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        let g = line.map { q -> Vector.P in let e = Osm.enu(q.lat, q.lon, origin.lat, origin.lon); return (x: e.x, y: e.y) }
+        let f = Vector.fuseRoute(google: g, roads: roadLines)
+        fusedShare = f.share
+        return f.line.map { (lat: origin.lat + $0.y / ky, lon: origin.lon + $0.x / kx) }
     }
 
     static let junctionReachM = 400
@@ -400,7 +430,7 @@ public struct ScreenGuidance: Sendable {
                 // the watch draws the map: only where the route goes on the downloaded roads (NavModel sends it)
                 junction = findJunction()
                 routeAhead = aheadRoute()
-                googleRouteAhead = screenRoute(reading, width: rep.width)
+                googleRouteAhead = fusedRoute(screenRoute(reading, width: rep.width))
             } else {
             if v04 && junctions {
                 junction = findJunction()

@@ -150,8 +150,11 @@ public enum Junction {
         return best
     }
 
-    /// Google's next turn (kind, distM) on the graph, or nil.
-    public static func find(_ g: Graph, rider: P, courseDeg: Double, kind: ManeuverKind, distM: Double) -> Found? {
+    /// Google's next turn (kind, distM) on the graph, or nil. onStreet(exitLine): metres the exit runs from the street
+    /// Google's banner names, nil when not along it (RoadNames.onStreet); the branch that way closest to that street,
+    /// at any crossing near distM, wins over the nearer crossing (junction.py find).
+    public static func find(_ g: Graph, rider: P, courseDeg: Double, kind: ManeuverKind, distM: Double,
+                            onStreet: (([P]) -> Double?)? = nil) -> Found? {
         guard let spec = kinds[kind], distM >= 0, let s = snap(g, rider, courseDeg) else { return nil }
         let (ideal, lo, hi) = spec
         let q = s.0
@@ -173,6 +176,8 @@ public enum Junction {
             let b = (abs($1.element.0 - distM), $1.element.0, $1.offset)
             return a < b
         }.map(\.element)
+        var fallback: Found?
+        var named: (Double, Found)?
         for (t, node, before, idx) in order {
             if abs(t - distM) > tol { break }
             let here = g.pos[node]!
@@ -184,16 +189,20 @@ public enum Junction {
                 arms.append((rnd(cwAngle(u, unit(end.x - here.x, end.y - here.y))), n))
             }
             arms.sort { ($0.0, $0.1) < ($1.0, $1.1) }
-            var best: Int?
-            var bestD = Int.max
-            for (i, a) in arms.enumerated() where a.0 >= lo && a.0 <= hi && abs(a.0 - ideal) < bestD {
-                best = i
-                bestD = abs(a.0 - ideal)
+            let ways = arms.enumerated().filter { $0.element.0 >= lo && $0.element.0 <= hi }
+                .map { (abs($0.element.0 - ideal), $0.offset) }.sorted { $0 < $1 }
+            guard let first = ways.first else { continue }
+            let make = { (i: Int) in
+                Found(node: here, dist: t, angles: arms.map(\.0), exit: i, path: Array(path[0...idx]),
+                      exitLine: g.walk(arms[i].1, node, exitM))
             }
-            guard let b = best else { continue }
-            return Found(node: here, dist: t, angles: arms.map(\.0), exit: b, path: Array(path[0...idx]),
-                         exitLine: g.walk(arms[b].1, node, exitM))
+            guard let onStreet else { return make(first.1) }
+            for (_, i) in ways {
+                let j = make(i)
+                if let off = onStreet(j.exitLine), named.map({ off < $0.0 }) ?? true { named = (off, j) }
+                if fallback == nil && i == first.1 { fallback = j }
+            }
         }
-        return nil
+        return named?.1 ?? fallback
     }
 }

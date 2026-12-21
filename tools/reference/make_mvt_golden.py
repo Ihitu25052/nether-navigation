@@ -29,6 +29,13 @@ def build() -> bytes:
         {"name": "building", "features": [{"geometry": Polygon([(10, 10), (60, 10), (60, 60), (10, 60)]),
                                            "properties": {"render_height": 9}}]},
         {"name": "transportation", "features": feats},
+        {"name": "transportation_name", "features": [
+            {"geometry": LineString([(1000, 4150), (1010, 3000), (1500, 1500), (1490, -50)]),
+             "properties": {"name": "Кольская улица", "name_en": "Kolskaya", "class": "minor"}},
+            {"geometry": LineString([(-60, 2000), (4160, 2050)]),
+             "properties": {"name": "Енисейская улица", "name_int": "Енисейская улица", "class": "primary"}},
+            {"geometry": LineString([(300, 300), (800, 320)]), "properties": {"class": "service"}},
+        ]},
     ], default_options={"extents": 4096, "quantize_bounds": None, "y_coord_down": True,
                         "on_invalid_geometry": None})
     return tile
@@ -51,6 +58,7 @@ def main():
         pass
     js = {"z": Z, "x": TX, "y": TY, "tile": data.hex(), "tile_gz": gz.hex(),
           "roads": [[c, [[round(a, 9), round(b, 9)] for a, b in pts]] for c, pts in roads],
+          "names": [[n, [[round(a, 9), round(b, 9)] for a, b in pts]] for n, pts in mvt.decode_names(data, Z, TX, TY)],
           "around": [list(k) for k in mvt.tiles_around(21.0285, 105.8542)],
           "xy": list(mvt.tile_xy(21.0285, 105.8542))}
     OUT.write_text(json.dumps(js, indent=1) + "\n")

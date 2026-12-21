@@ -149,9 +149,14 @@ def snap(g: Graph, rider: P, course_deg: float):
     return best
 
 
-def find(g: Graph, rider: P, course_deg: float, kind: str, dist_m: float) -> Junction | None:
+def find(g: Graph, rider: P, course_deg: float, kind: str, dist_m: float, on_street=None) -> Junction | None:
     """The crossing of Google's next turn (kind, dist_m) on the graph, or None (no road under the rider, no turn
-    kind this handles, no crossing with a branch that way near dist_m)."""
+    kind this handles, no crossing with a branch that way near dist_m).
+
+    on_street(exit_line) -> metres or None: how far the exit runs from the street Google's banner names (None: not
+    that street; roadnames.on_street). The branch that way closest to that street, at any crossing near dist_m, wins
+    over the nearer crossing (dense crossings: the name decides, the metres only narrow); without one, the branch
+    nearest the turn's angle at the crossing nearest dist_m, as before."""
     if kind not in KINDS or dist_m is None or dist_m < 0:
         return None
     s = snap(g, rider, course_deg)
@@ -174,6 +179,8 @@ def find(g: Graph, rider: P, course_deg: float, kind: str, dist_m: float) -> Jun
         prev, cur = cur, n
         path.append(g.pos[cur])
     ideal, lo, hi = KINDS[kind]
+    fallback = None
+    named = None   # (metres off the named street, junction)
     for t, node, before, idx in sorted(found, key=lambda f: (abs(f[0] - dist_m), f[0])):
         if abs(t - dist_m) > tol:
             break
@@ -188,12 +195,19 @@ def find(g: Graph, rider: P, course_deg: float, kind: str, dist_m: float) -> Jun
             end = _point_at(arm, ARM_M)
             arms.append((rnd(cw_angle(u, _unit(end[0] - here[0], end[1] - here[1]))), n))
         arms.sort()
-        best, best_d = None, math.inf
-        for i, (a, _) in enumerate(arms):
-            if lo <= a <= hi and abs(a - ideal) < best_d:
-                best, best_d = i, abs(a - ideal)
-        if best is None:
+        order = sorted((abs(a - ideal), i) for i, (a, _) in enumerate(arms) if lo <= a <= hi)
+        if not order:
             continue
-        exit_line = g.walk(arms[best][1], node, EXIT_M)
-        return Junction(here, t, [a for a, _ in arms], best, path[:idx + 1], exit_line)
-    return None
+        if on_street is None:
+            best = order[0][1]
+            exit_line = g.walk(arms[best][1], node, EXIT_M)
+            return Junction(here, t, [a for a, _ in arms], best, path[:idx + 1], exit_line)
+        for _, i in order:
+            exit_line = g.walk(arms[i][1], node, EXIT_M)
+            j = Junction(here, t, [a for a, _ in arms], i, path[:idx + 1], exit_line)
+            off = on_street(exit_line)
+            if off is not None and (named is None or off < named[0]):
+                named = (off, j)
+            if fallback is None and i == order[0][1]:
+                fallback = j
+    return named[1] if named is not None else fallback

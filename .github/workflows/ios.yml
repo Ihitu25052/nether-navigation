@@ -29,7 +29,7 @@ jobs:
         working-directory: tools/reference
         run: |
           pip install numpy pillow
-          python -m unittest -v test_guidance test_gscreen test_blend test_junction test_vector test_vi_guide test_mvt
+          python -m unittest -v test_guidance test_gscreen test_blend test_junction test_vector test_vi_guide test_mvt test_roadnames
       - name: golden.json is up to date
         run: |
           python tools/reference/make_golden.py
@@ -41,6 +41,8 @@ jobs:
           git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/vi-guide-golden.json
           python tools/reference/make_mvt_golden.py
           git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/mvt-golden.json
+          python tools/reference/make_fuse_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/fuse-golden.json
 
   ipa:
     name: Build unsigned IPA

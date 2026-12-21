@@ -119,6 +119,109 @@ public enum Vector {
         return out
     }
 
+    public static let fuseStepM = 10.0, fuseSnapM = 10.0, fuseHeadTol = 35.0
+
+    /// Points every step metres along the line (its first and last point kept) (vector._resample).
+    static func resample(_ line: [P], step: Double) -> [P] {
+        guard line.count >= 2 else { return line }
+        var out: [P] = [line[0]]
+        var left = step
+        for i in 0..<(line.count - 1) {
+            let a = line[i], b = line[i + 1]
+            let L = hypot(b.x - a.x, b.y - a.y)
+            var pos = 0.0
+            while L - pos >= left {
+                pos += left
+                let t = pos / L
+                out.append((a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)))
+                left = step
+            }
+            left -= L - pos
+        }
+        if hypot(out[out.count - 1].x - line[line.count - 1].x, out[out.count - 1].y - line[line.count - 1].y) > 0.5 {
+            out.append(line[line.count - 1])
+        }
+        return out
+    }
+
+    /// Google's route line put onto the map (Master, 2026-12-21; vector.fuse_route): along a map road it moves onto
+    /// that road; where the map has no road it keeps its place relative to the anchors before and after it (moved by
+    /// shares of their moves, by distance along the line). Returns the line and the share of points on map roads.
+    public static func fuseRoute(google: [P], roads: [[P]], snapM: Double = fuseSnapM, headTol: Double = fuseHeadTol,
+                                 step: Double = fuseStepM) -> (line: [P], share: Double) {
+        let pts = resample(google, step: step)
+        guard pts.count >= 2 else { return (google, 0) }
+        let reach = 4 * snapM   // roads this far out may still be reached with the anchors' moves
+        let x0 = pts.map(\.x).min()! - reach, x1 = pts.map(\.x).max()! + reach
+        let y0 = pts.map(\.y).min()! - reach, y1 = pts.map(\.y).max()! + reach
+        var segs: [(a: P, b: P, sx: Double, sy: Double)] = []
+        for ln in roads where ln.count >= 2 {
+            for i in 0..<(ln.count - 1) {
+                let a = ln[i], b = ln[i + 1]
+                if max(a.x, b.x) < x0 || min(a.x, b.x) > x1 || max(a.y, b.y) < y0 || min(a.y, b.y) > y1 { continue }
+                let L = hypot(b.x - a.x, b.y - a.y)
+                if L > 0 { segs.append((a, b, (b.x - a.x) / L, (b.y - a.y) / L)) }
+            }
+        }
+        let cosTol = cos(headTol * .pi / 180)
+        var corr: [P?] = []
+        var last: P = (x: 0, y: 0)   // the newest anchor's move: Google's error grows slowly along the line
+        for (i, p) in pts.enumerated() {
+            let q0 = pts[max(0, i - 1)], q1 = pts[min(pts.count - 1, i + 1)]
+            let L = hypot(q1.x - q0.x, q1.y - q0.y)
+            let ux = L > 0 ? (q1.x - q0.x) / L : 0, uy = L > 0 ? (q1.y - q0.y) / L : 0
+            // looked for from where Google draws it and from there moved as the newest anchor was
+            let probes: [P] = last.x == 0 && last.y == 0 ? [p] : [p, (x: p.x + last.x, y: p.y + last.y)]
+            var best: P?
+            var bestD = snapM
+            for s in segs {
+                if abs(ux * s.sx + uy * s.sy) < cosTol { continue }
+                let dx = s.b.x - s.a.x, dy = s.b.y - s.a.y
+                let n = dx * dx + dy * dy
+                let len = n.squareRoot()
+                for e in probes {
+                    // only beside the piece (2 m past its ends): a road's dead end is no anchor for what goes on past it
+                    let along = (e.x - s.a.x) * s.sx + (e.y - s.a.y) * s.sy
+                    if along < -2 || along > len + 2 { continue }
+                    let t = n == 0 ? 0 : max(0, min(1, ((e.x - s.a.x) * dx + (e.y - s.a.y) * dy) / n))
+                    let q = (x: s.a.x + t * dx, y: s.a.y + t * dy)
+                    let d = hypot(q.x - e.x, q.y - e.y)
+                    if d < bestD || (d == bestD && best == nil) { best = q; bestD = d }
+                }
+            }
+            if let b = best {
+                last = (x: b.x - p.x, y: b.y - p.y)
+                corr.append(last)
+            } else {
+                corr.append(nil)
+            }
+        }
+        let on = corr.indices.filter { corr[$0] != nil }
+        var out: [P] = []
+        for (i, p) in pts.enumerated() {
+            var c: P
+            if let ci = corr[i] {
+                c = ci
+            } else {
+                let before = on.last { $0 < i }, after = on.first { $0 > i }
+                if let j = before, let k = after {
+                    let f = Double(i - j) / Double(k - j)
+                    c = (x: corr[j]!.x + f * (corr[k]!.x - corr[j]!.x), y: corr[j]!.y + f * (corr[k]!.y - corr[j]!.y))
+                } else if let j = before {
+                    c = corr[j]!
+                } else if let k = after {
+                    c = corr[k]!
+                } else {
+                    c = (x: 0, y: 0)
+                }
+            }
+            let q = (x: ((p.x + c.x) * 1000).rounded() / 1000, y: ((p.y + c.y) * 1000).rounded() / 1000)
+            if let l = out.last, l.x == q.x, l.y == q.y { continue }
+            out.append(q)
+        }
+        return (out, Double(on.count) / Double(pts.count))
+    }
+
     /// The route to draw (trip-frame metres) and whether it is Google's: the OSM route ahead follows the roads
     /// exactly, but where Google leads along a road OSM lacks (or the OSM guess went another way), Google's own line,
     /// read off the screen, is drawn instead (Master, 2026-12-21). Twin of vector.choose_route.

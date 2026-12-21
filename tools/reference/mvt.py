@@ -225,3 +225,59 @@ def tiles_around(lat: float, lon: float, radius_m: float = RADIUS_M, z: int = ZO
 def tile_url(template: str, z: int, x: int, y: int) -> str:
     """TileJSON's "tiles"[0] with {z}/{x}/{y} filled in."""
     return template.replace("{z}", str(z)).replace("{x}", str(x)).replace("{y}", str(y))
+
+
+NAME_KEYS = ("name", "name:latin", "name_en", "name_int")   # the street's names in the transportation_name layer
+
+
+def decode_names(data: bytes, z: int, tx: int, ty: int) -> list[tuple[list[str], list[tuple[float, float]]]]:
+    """Street names of one tile (transportation_name layer): ([names, distinct, NAME_KEYS order], [(lat, lon)]).
+    The line is the named street (OpenMapTiles merges a street's pieces), cut to the tile; used to find the street
+    Google's banner names (roadnames.py)."""
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    out = []
+    for f, _, layer in _fields(data):
+        if f != 3:
+            continue
+        name, keys, values, feats, extent = "", [], [], [], 4096
+        for g, _, v in _fields(layer):
+            if g == 1:
+                name = v.decode("utf-8", "replace")
+            elif g == 2:
+                feats.append(v)
+            elif g == 3:
+                keys.append(v.decode("utf-8", "replace"))
+            elif g == 4:
+                values.append(_string_value(v))
+            elif g == 5:
+                extent = v
+        if name != "transportation_name":
+            continue
+        for fb in feats:
+            tags, gtype, geom = [], 0, []
+            for g, _, v in _fields(fb):
+                if g == 2:
+                    tags = _packed(v)
+                elif g == 3:
+                    gtype = v
+                elif g == 4:
+                    geom = _packed(v)
+            if gtype != 2:
+                continue
+            got = {}
+            for k in range(0, len(tags) - 1, 2):
+                if tags[k] < len(keys) and tags[k + 1] < len(values):
+                    key, val = keys[tags[k]], values[tags[k + 1]]
+                    if key in NAME_KEYS and val:
+                        got[key] = val
+            names = []
+            for key in NAME_KEYS:
+                if key in got and got[key] not in names:
+                    names.append(got[key])
+            if not names:
+                continue
+            for line in _lines(geom):
+                for piece in _inside(line, extent):
+                    out.append((names, [latlon(z, tx, ty, extent, x, y) for x, y in piece]))
+    return out

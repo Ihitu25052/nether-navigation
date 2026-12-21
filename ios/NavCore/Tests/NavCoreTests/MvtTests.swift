@@ -19,6 +19,23 @@ final class MvtTests: XCTestCase {
         return Data(out)
     }
 
+    func testNames() throws {
+        let g = Self.golden
+        let names = try Mvt.decodeNames(bytes(g["tile"] as! String), z: g["z"] as! Int, x: g["x"] as! Int,
+                                        y: g["y"] as! Int)
+        let want = g["names"] as! [[Any]]
+        XCTAssertEqual(names.count, want.count)
+        for (r, w) in zip(names, want) {
+            XCTAssertEqual(r.names, w[0] as! [String])
+            let pts = w[1] as! [[Double]]
+            XCTAssertEqual(r.pts.count, pts.count)
+            for (p, q) in zip(r.pts, pts) {
+                XCTAssertEqual(p.lat, q[0], accuracy: 1e-8)
+                XCTAssertEqual(p.lon, q[1], accuracy: 1e-8)
+            }
+        }
+    }
+
     func testGzip() throws {
         let g = Self.golden
         XCTAssertEqual(try Mvt.gunzip(bytes(g["tile_gz"] as! String)), bytes(g["tile"] as! String))

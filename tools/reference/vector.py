@@ -127,6 +127,110 @@ def choose_route(osm_route, google_route, match_m: float = ROUTE_MATCH_M, check_
     return osm_route, False
 
 
+FUSE_STEP_M = 10.0         # Google's route is looked at every 10 m
+FUSE_SNAP_M = 10.0         # a point this close to a map road running the same way lies on that road
+FUSE_HEAD_TOL = 35.0       # degrees between Google's line and that road
+
+
+def _resample(line, step: float):
+    """Points every step metres along the line (its first and last point kept)."""
+    if len(line) < 2:
+        return list(line)
+    out = [line[0]]
+    left = step
+    for a, b in zip(line, line[1:]):
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        pos = 0.0
+        while L - pos >= left:
+            pos += left
+            t = pos / L
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+            left = step
+        left -= L - pos
+    if math.hypot(out[-1][0] - line[-1][0], out[-1][1] - line[-1][1]) > 0.5:
+        out.append(line[-1])
+    return out
+
+
+def _nearest_on(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    t = 0.0 if n == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return (a[0] + t * dx, a[1] + t * dy)
+
+
+def fuse_route(google, roads, snap_m: float = FUSE_SNAP_M, head_tol: float = FUSE_HEAD_TOL,
+               step: float = FUSE_STEP_M):
+    """Google's route line put onto the map (Master, 2026-12-21): where it runs along a map road it is moved onto
+    that road; where the map has no road (an alley only Google knows) it keeps its place relative to the anchors
+    around it, i.e. is moved as much as the parts before and after it were (shares by distance along the line).
+    Returns (line, share of points on map roads); all in the same metres frame."""
+    pts = _resample(google, step)
+    if len(pts) < 2:
+        return list(google), 0.0
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    reach = 4 * snap_m   # roads this far out may still be reached with the anchors' moves
+    x0, x1, y0, y1 = min(xs) - reach, max(xs) + reach, min(ys) - reach, max(ys) + reach
+    segs = []
+    for ln in roads:
+        for a, b in zip(ln, ln[1:]):
+            if max(a[0], b[0]) < x0 or min(a[0], b[0]) > x1 or max(a[1], b[1]) < y0 or min(a[1], b[1]) > y1:
+                continue
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            if L > 0:
+                segs.append((a, b, (b[0] - a[0]) / L, (b[1] - a[1]) / L))
+    cos_tol = math.cos(math.radians(head_tol))
+    corr = []
+    last = (0.0, 0.0)   # the newest anchor's move: Google's error grows slowly along the line, so it is carried
+    for i, p in enumerate(pts):
+        q0, q1 = pts[max(0, i - 1)], pts[min(len(pts) - 1, i + 1)]
+        L = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
+        ux, uy = ((q1[0] - q0[0]) / L, (q1[1] - q0[1]) / L) if L > 0 else (0.0, 0.0)
+        # looked for from where Google draws it and from there moved as the newest anchor was
+        probes = [p] if last == (0.0, 0.0) else [p, (p[0] + last[0], p[1] + last[1])]
+        best, best_d = None, snap_m
+        for a, b, sx, sy in segs:
+            if abs(ux * sx + uy * sy) < cos_tol:
+                continue
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            for e in probes:
+                # only beside the piece (2 m past its ends): a road's dead end is no anchor for what goes on past it
+                t = ((e[0] - a[0]) * sx + (e[1] - a[1]) * sy)
+                if t < -2.0 or t > L + 2.0:
+                    continue
+                q = _nearest_on(e, a, b)
+                d = math.hypot(q[0] - e[0], q[1] - e[1])
+                if d < best_d or (d == best_d and best is None):
+                    best, best_d = q, d
+        if best is None:
+            corr.append(None)
+        else:
+            last = (best[0] - p[0], best[1] - p[1])
+            corr.append(last)
+    on = [i for i, c in enumerate(corr) if c is not None]
+    out = []
+    for i, p in enumerate(pts):
+        c = corr[i]
+        if c is None:
+            before = [j for j in on if j < i]
+            after = [j for j in on if j > i]
+            if before and after:
+                j, k = before[-1], after[0]
+                f = (i - j) / (k - j)
+                c = (corr[j][0] + f * (corr[k][0] - corr[j][0]), corr[j][1] + f * (corr[k][1] - corr[j][1]))
+            elif before:
+                c = corr[before[-1]]
+            elif after:
+                c = corr[after[0]]
+            else:
+                c = (0.0, 0.0)
+        q = (round(p[0] + c[0], 3), round(p[1] + c[1], 3))
+        if not out or q != out[-1]:
+            out.append(q)
+    return out, len(on) / len(pts)
+
+
 def fnv8(data: bytes) -> int:
     """A tile's version: FNV-1a 32 of its bytes folded to 1..255 (0 = empty slot)."""
     h = 0x811C9DC5

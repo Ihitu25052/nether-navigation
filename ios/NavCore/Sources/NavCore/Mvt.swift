@@ -217,6 +217,62 @@ public enum Mvt {
         return out
     }
 
+    /// The keys a street's names are under in the transportation_name layer (mvt.NAME_KEYS).
+    public static let nameKeys = ["name", "name:latin", "name_en", "name_int"]
+
+    /// Street names of one tile (transportation_name layer): (distinct names in nameKeys order, [(lat, lon)]),
+    /// cut to the tile; to find the street Google's banner names (RoadNames) (mvt.decode_names).
+    public static func decodeNames(_ data: Data, z: Int, x tx: Int, y ty: Int) throws
+        -> [(names: [String], pts: [(lat: Double, lon: Double)])] {
+        var out: [(names: [String], pts: [(lat: Double, lon: Double)])] = []
+        for (f, v) in try fields([UInt8](try gunzip(data))) where f == 3 {
+            guard case .bytes(let layer) = v else { continue }
+            var name = "", keys: [String] = [], values: [String?] = [], feats: [ArraySlice<UInt8>] = []
+            var extent = 4096.0
+            for (g, w) in try fields(Array(layer)) {
+                switch (g, w) {
+                case (1, .bytes(let s)): name = String(decoding: s, as: UTF8.self)
+                case (2, .bytes(let s)): feats.append(s)
+                case (3, .bytes(let s)): keys.append(String(decoding: s, as: UTF8.self))
+                case (4, .bytes(let s)): values.append(try stringValue(s))
+                case (5, .int(let e)): extent = Double(e)
+                default: break
+                }
+            }
+            guard name == "transportation_name" else { continue }
+            for fb in feats {
+                var tags: [UInt64] = [], gtype: UInt64 = 0, geom: [UInt64] = []
+                for (g, w) in try fields(Array(fb)) {
+                    switch (g, w) {
+                    case (2, .bytes(let s)): tags = try packed(s)
+                    case (3, .int(let t)): gtype = t
+                    case (4, .bytes(let s)): geom = try packed(s)
+                    default: break
+                    }
+                }
+                guard gtype == 2 else { continue }
+                var got: [String: String] = [:]
+                var k = 0
+                while k + 1 < tags.count {
+                    let ki = Int(tags[k]), vi = Int(tags[k + 1])
+                    if ki < keys.count, vi < values.count, nameKeys.contains(keys[ki]), let val = values[vi], !val.isEmpty {
+                        got[keys[ki]] = val
+                    }
+                    k += 2
+                }
+                var names: [String] = []
+                for key in nameKeys { if let v = got[key], !names.contains(v) { names.append(v) } }
+                guard !names.isEmpty else { continue }
+                for line in lines(geom) {
+                    for piece in inside(line, extent) {
+                        out.append((names: names, pts: piece.map { latlon(z, tx, ty, extent, $0.0, $0.1) }))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     public static func tileXY(lat: Double, lon: Double, z: Int = zoom) -> (x: Double, y: Double) {
         let n = pow(2.0, Double(z))
         let x = (lon + 180.0) / 360.0 * n
