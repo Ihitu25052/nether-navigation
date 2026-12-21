@@ -22,7 +22,10 @@ ARM_M = 12.0        # branch directions are taken this far out from the crossing
 EXIT_M = 80.0       # the exit road drawn after the crossing
 # kind -> (ideal angle, lowest, highest), degrees clockwise from straight ahead
 KINDS = {"left": (-90, -150, -30), "right": (90, 30, 150), "sharp_left": (-135, -175, -95),
-         "sharp_right": (135, 95, 175), "keep_left": (-25, -60, -3), "keep_right": (25, 3, 60)}
+         "sharp_right": (135, 95, 175), "keep_left": (-25, -60, -3), "keep_right": (25, 3, 60),
+         # v0.7 kinds named by Google's banner
+         "slight_left": (-25, -60, -3), "slight_right": (25, 3, 60), "ramp_left": (-25, -60, -3),
+         "ramp_right": (25, 3, 60)}
 
 P = tuple[float, float]
 Key = tuple[int, int]

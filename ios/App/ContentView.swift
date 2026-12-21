@@ -327,6 +327,13 @@ func symbol(_ k: ManeuverKind) -> String {
     case .uturn: "arrow.uturn.down"
     case .roundabout: "arrow.triangle.turn.up.right.circle"
     case .arrive: "flag.checkered"
+    case .slightLeft: "arrow.up.left"
+    case .slightRight: "arrow.up.right"
+    case .merge: "arrow.merge"
+    case .rampLeft: "arrow.up.left"
+    case .rampRight: "arrow.up.right"
+    case .ferry: "ferry"
+    case .destLeft, .destRight: "flag.checkered"
     }
 }
 

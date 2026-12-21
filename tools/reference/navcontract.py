@@ -29,6 +29,11 @@ MAX_OSM_POINTS = 1500 # watch buffer, separators included
 OSM_PER_MSG = 30      # (128 - 4 header - 4 base header) / 4
 KINDS = {"straight": 0, "left": 1, "right": 2, "keep_left": 3, "keep_right": 4, "sharp_left": 5,
          "sharp_right": 6, "uturn": 7, "roundabout": 8, "arrive": 9}
+# v0.7 (app 1.2, nav-dyn v15): more of Google's maneuvers (its Directions/Navigation SDK list); older watches
+# show these as the nearest of 0..9 (KIND_FALLBACK). keep_* are drawn as a fork.
+KINDS.update({"slight_left": 10, "slight_right": 11, "merge": 12, "ramp_left": 13, "ramp_right": 14, "ferry": 15,
+              "dest_left": 16, "dest_right": 17})
+KIND_FALLBACK = {10: 3, 11: 4, 12: 0, 13: 3, 14: 4, 15: 0, 16: 9, 17: 9}
 ALERTS = {"pre_turn": 1, "turn_now": 2, "reroute": 3, "arrive": 4, "gps_lost": 5}
 STATES = {"enroute": 0, "rerouting": 1, "stopped": 2, "arrived": 3, "no_gps": 4}
 ROAD_MAX = 26          # the watch shows at most 26 characters (16 px each, built-in ASCII font)

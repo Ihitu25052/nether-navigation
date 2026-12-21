@@ -27,6 +27,9 @@ public enum MsgType: UInt8 {
 public enum ManeuverKind: String, CaseIterable, Sendable {
     case straight, left, right, keepLeft = "keep_left", keepRight = "keep_right", sharpLeft = "sharp_left"
     case sharpRight = "sharp_right", uturn, roundabout, arrive
+    /// v0.7 (app 1.2, nav-dyn v15): more of Google's maneuvers; keep* are drawn as a fork from v15
+    case slightLeft = "slight_left", slightRight = "slight_right", merge, rampLeft = "ramp_left",
+         rampRight = "ramp_right", ferry, destLeft = "dest_left", destRight = "dest_right"
 
     public var code: UInt8 {
         switch self {
@@ -40,6 +43,14 @@ public enum ManeuverKind: String, CaseIterable, Sendable {
         case .uturn: 7
         case .roundabout: 8
         case .arrive: 9
+        case .slightLeft: 10
+        case .slightRight: 11
+        case .merge: 12
+        case .rampLeft: 13
+        case .rampRight: 14
+        case .ferry: 15
+        case .destLeft: 16
+        case .destRight: 17
         }
     }
 }

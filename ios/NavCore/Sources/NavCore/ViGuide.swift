@@ -23,8 +23,10 @@ public enum ViGuide {
         ("тупик", "ngõ cụt"), ("аллея", "lối đi"), ("мост", "cầu"), ("тоннель", "hầm"), ("дорога", "đường")]
 
     public static let verbs: [Int: String] = [
-        0: "Đi thẳng", 1: "Rẽ trái", 2: "Rẽ phải", 3: "Đi chếch trái", 4: "Đi chếch phải", 5: "Rẽ gấp trái",
-        6: "Rẽ gấp phải", 7: "Quay đầu", 8: "Vào vòng xuyến", 9: "Đến nơi"]
+        0: "Đi thẳng", 1: "Rẽ trái", 2: "Rẽ phải", 3: "Giữ bên trái", 4: "Giữ bên phải", 5: "Rẽ gấp trái",
+        6: "Rẽ gấp phải", 7: "Quay đầu", 8: "Vào vòng xuyến", 9: "Đến nơi", 10: "Chếch trái", 11: "Chếch phải",
+        12: "Nhập làn", 13: "Vào lối rẽ bên trái", 14: "Vào lối rẽ bên phải", 15: "Lên phà",
+        16: "Điểm đến bên trái", 17: "Điểm đến bên phải"]
 
     private static func re(_ p: String) -> NSRegularExpression {
         try! NSRegularExpression(pattern: p, options: [.caseInsensitive])
@@ -164,5 +166,45 @@ public enum ViGuide {
             i += 1
         }
         return vi
+    }
+
+    static let kRound = re("vòng xuyến|bùng binh|vòng xoay|roundabout|rotary")
+    static let kExit = re("lối ra (?:thứ )?(\\d+)|(\\d+)\\s*(?:st|nd|rd|th)\\s+exit|exit\\s+(\\d+)")
+    static let kUturn = re("quay đầu|quay lại|u-turn|make a u")
+    static let kFerry = re("\\bphà\\b|ferry")
+    static let kDest = re("(?:điểm đến|đích|destination).*(?:bên|on the)\\s+(trái|phải|left|right)")
+    static let kMerge = re("nhập (?:vào|làn)|\\bmerge")
+    static let kRamp = re("lối ra|đường dẫn|lối nhánh|\\bramp\\b|take the exit|\\bexit\\b")
+    static let kKeep = re("giữ (?:bên |làn )?(?:trái|phải)|đi (?:theo )?làn (?:bên )?(?:trái|phải)|keep (?:left|right)|\\bfork")
+    static let kSlight = re("chếch|hơi (?:rẽ|sang)|slight|\\bbear\\b")
+    static let kSharp = re("gấp|gắt|ngoặt|sharp")
+    static let kTurn = re("\\brẽ|quẹo|\\bturn\\b")
+    static let kLeft = re("trái|\\bleft\\b")
+    static let kRight = re("phải|\\bright\\b")
+
+    /// The maneuver named by Google's banner (or a step's text), finer than the arrow read off the icon (straight /
+    /// left / right only): slight, sharp, U-turn, roundabout exit, merge, ramp, keep/fork, ferry, destination side.
+    /// (kind, roundabout exit); (arrow, 0) when the text names none. Twin of vi_guide.banner_kind.
+    public static func bannerKind(_ text: String, arrow: ManeuverKind?) -> (ManeuverKind?, Int) {
+        let t = words(text).joined(separator: " ")
+        let side: String? = has(kLeft, t) ? "left" : has(kRight, t) ? "right"
+            : (arrow == .left ? "left" : arrow == .right ? "right" : nil)
+        if has(kRound, t) {
+            let n = groups(kExit, t).flatMap { $0.dropFirst().compactMap { $0.flatMap { Int($0) } }.first } ?? 0
+            return (.roundabout, n)
+        }
+        if has(kUturn, t) { return (.uturn, 0) }
+        if has(kFerry, t) { return (.ferry, 0) }
+        if let g = groups(kDest, t), let s = g[1] {
+            return (["trái", "left"].contains(s.lowercased()) ? .destLeft : .destRight, 0)
+        }
+        if has(kMerge, t) { return (.merge, 0) }
+        if let side {
+            for (r, k) in [(kKeep, "keep_"), (kRamp, "ramp_"), (kSlight, "slight_"), (kSharp, "sharp_"), (kTurn, "")]
+            where has(r, t) {
+                return (ManeuverKind(rawValue: k + side), 0)
+            }
+        }
+        return (arrow, 0)
     }
 }

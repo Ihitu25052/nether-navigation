@@ -149,8 +149,10 @@ mod device {
     }
     const T_ACK: u8 = 0x81;
 
-    const LABELS: [&str; 10] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
-                                "SHARP LEFT", "SHARP RIGHT", "U-TURN", "ROUNDABOUT", "ARRIVE"];
+    const LABELS: [&str; 18] = ["GO STRAIGHT", "TURN LEFT", "TURN RIGHT", "KEEP LEFT", "KEEP RIGHT",
+                                "SHARP LEFT", "SHARP RIGHT", "U-TURN", "ROUNDABOUT", "ARRIVE", "SLIGHT LEFT",
+                                "SLIGHT RIGHT", "MERGE", "EXIT LEFT", "EXIT RIGHT", "FERRY", "ARRIVE LEFT",
+                                "ARRIVE RIGHT"];
     const STATES: [&str; 5] = ["EN ROUTE", "REROUTING", "STOPPED", "ARRIVED", "NO GPS"];
 
     // Vibration patterns: (duty permille, ms) steps, ending with the motor off. 31 Hz = stock motor PWM.
@@ -273,25 +275,149 @@ mod device {
         api.text(233 - (value.len() as i16 * 8), y, value, color);
     }
 
-    fn arrow_rect(api: &Api, mode: usize, x: i16, y: i16, w: u16, h: u16, color: u16) {
-        // Same geometry as Nav Probe: rotate around the arrow area's centre (233, 178).
-        let (a, b, c, d) = match mode {
-            0 => (233 + y - 178, 178 - (x - 233) - w as i16, h, w),
-            2 => (233 - (y - 178) - h as i16, 178 + x - 233, h, w),
-            _ => (x, y, w, h),
-        };
-        api.rect(a, b, c, d, color);
-    }
+    /// Turn icons (v15): Google's maneuver set drawn on a 100 x 100 grid (y down, centre 0,0), scaled to s px.
+    /// Strokes with a round brush, a triangle head; the branch not taken (forks, ramps, merge) and the rest of a
+    /// roundabout in a dim colour.
+    const ICON_DIM: u16 = 0x4208;
 
-    fn arrow(api: &Api, mode: usize, color: u16) {
-        for i in 0..76i16 {
-            arrow_rect(api, mode, 233 - i, 99 + i, (2 * i + 1) as u16, 1, color);
+    fn disc(api: &Api, x: i32, y: i32, r: i32, c: u16) {
+        for dy in -r..=r {
+            let w = isqrt((r * r + r - dy * dy).max(0) as i64) as i32;
+            api.rect((x - w) as i16, (y + dy) as i16, (2 * w + 1) as u16, 1, c);
         }
-        arrow_rect(api, mode, 216, 174, 35, 83, color);
     }
 
-    pub fn arrow_mode(kind: u8) -> usize {
-        match kind { 1 | 3 | 5 | 7 => 0, 2 | 4 | 6 => 2, _ => 1 }
+    struct Icon { cx: i32, cy: i32, s: i32, mirror: bool }
+
+    impl Icon {
+        fn p(&self, (x, y): (i32, i32)) -> (i32, i32) {
+            let x = if self.mirror { -x } else { x };
+            (self.cx + x * self.s / 100, self.cy + y * self.s / 100)
+        }
+
+        fn stroke(&self, api: &Api, pts: &[(i32, i32)], half_u: i32, c: u16) {
+            let r = (half_u * self.s / 100).max(1);
+            let step = (r / 2).max(1);
+            for w in pts.windows(2) {
+                let (a, b) = (self.p(w[0]), self.p(w[1]));
+                let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) / step).max(1);
+                for k in 0..=n {
+                    disc(api, a.0 + (b.0 - a.0) * k / n, a.1 + (b.1 - a.1) * k / n, r, c);
+                }
+            }
+        }
+
+        /// A filled triangle (grid points).
+        fn tri(&self, api: &Api, t: [(i32, i32); 3], c: u16) {
+            let v = [self.p(t[0]), self.p(t[1]), self.p(t[2])];
+            let y0 = v.iter().map(|q| q.1).min().unwrap_or(0);
+            let y1 = v.iter().map(|q| q.1).max().unwrap_or(0);
+            for y in y0..=y1 {
+                let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                for e in 0..3 {
+                    let (a, b) = (v[e], v[(e + 1) % 3]);
+                    if (a.1 <= y && y <= b.1) || (b.1 <= y && y <= a.1) {
+                        let x = if a.1 == b.1 { a.0.min(b.0) } else { a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1) };
+                        let x2 = if a.1 == b.1 { a.0.max(b.0) } else { x };
+                        lo = lo.min(x);
+                        hi = hi.max(x2);
+                    }
+                }
+                if lo <= hi { api.rect(lo as i16, y as i16, (hi - lo + 1) as u16, 1, c); }
+            }
+        }
+
+        /// An arrow head: tip at t (grid), pointing dir degrees clockwise from up (left-side form; mirrored as needed).
+        fn head(&self, api: &Api, t: (i32, i32), dir: i32, c: u16) {
+            let (sn, cs) = sin_cos(dir);
+            let (bx, by) = (t.0 - 32 * sn / 16384, t.1 + 32 * cs / 16384);
+            let (nx, ny) = (24 * cs / 16384, 24 * sn / 16384);
+            self.tri(api, [t, (bx + nx, by + ny), (bx - nx, by - ny)], c);
+        }
+
+        fn ring(&self, api: &Api, centre: (i32, i32), r: i32, from: i32, to: i32, half_u: i32, c: u16) {
+            // degrees clockwise from up, from -> to in steps of 15 (either way round)
+            let mut pts = [(0i32, 0i32); 26];
+            let n = ((to - from).abs() / 15).clamp(1, 24) as usize;
+            for k in 0..=n {
+                let a = from + (to - from) * k as i32 / n as i32;
+                let (sn, cs) = sin_cos(a);
+                pts[k] = (centre.0 + r * sn / 16384, centre.1 - r * cs / 16384);
+            }
+            self.stroke(api, &pts[..=n], half_u, c);
+        }
+    }
+
+    /// The icon of a maneuver kind (contract v0.7 kinds 0..17), centred at (cx, cy), s px for the 100-unit grid.
+    fn turn_icon(api: &Api, cx: i32, cy: i32, s: i32, kind: u8, exit: u8, c: u16, number: bool) {
+        // right-hand forms are the left ones mirrored
+        let mirror = matches!(kind, 2 | 4 | 6 | 11 | 14 | 17);
+        let ic = Icon { cx, cy, s, mirror };
+        const W: i32 = 10; // stroke half width, grid units
+        match kind {
+            1 | 2 => { ic.stroke(api, &[(14, 46), (14, -4), (-18, -4)], W, c); ic.head(api, (-46, -4), 270, c); }
+            3 | 4 => {
+                ic.stroke(api, &[(0, 46), (0, 14), (26, -20)], W, ICON_DIM);
+                ic.stroke(api, &[(0, 46), (0, 14), (-18, -10)], W, c);
+                ic.head(api, (-38, -30), 315, c);
+            }
+            5 | 6 => { ic.stroke(api, &[(18, 46), (18, -32), (-10, -4)], W, c); ic.head(api, (-30, 16), 225, c); }
+            7 => {
+                ic.stroke(api, &[(18, 46), (18, -14)], W, c);
+                ic.ring(api, (0, -14), 18, 90, -90, W, c);
+                ic.stroke(api, &[(-18, -14), (-18, 6)], W, c);
+                ic.head(api, (-18, 38), 180, c);
+            }
+            8 => {
+                // traffic goes round anticlockwise (right-hand traffic): in at the bottom, exit 1 right, 2 ahead, 3 left
+                let a = match exit { 1 => 90, 3 => -90, 4 => -180, _ => 0 };
+                ic.ring(api, (0, 0), 26, -180, 180, 6, ICON_DIM);
+                ic.stroke(api, &[(0, 50), (0, 26)], W, c);
+                ic.ring(api, (0, 0), 26, 180, a, 8, c);
+                let (sn, cs) = sin_cos(a);
+                let p0 = (26 * sn / 16384, -26 * cs / 16384);
+                let p1 = (38 * sn / 16384, -38 * cs / 16384);
+                ic.stroke(api, &[p0, p1], W, c);
+                ic.head(api, (62 * sn / 16384, -62 * cs / 16384), a, c);
+                if number && exit > 0 {
+                    let mut l = Line::new();
+                    let _ = write!(l, "{}", exit);
+                    let w = text_w(l.as_str());
+                    vi_text(api, cx - w / 2, cy - 16, l.as_str());
+                }
+            }
+            9 | 16 | 17 => {
+                if kind != 9 {
+                    // destination on that side: the way ahead, the flag beside it
+                    ic.stroke(api, &[(16, 46), (16, -16)], W, c);
+                    ic.head(api, (16, -46), 0, c);
+                }
+                let fx = if kind == 9 { -14 } else { -30 };
+                ic.stroke(api, &[(fx, 46), (fx, -42)], 5, c);
+                ic.tri(api, [(fx, -44), (fx + 40, -30), (fx, -14)], c);
+            }
+            10 | 11 => { ic.stroke(api, &[(10, 46), (10, 8), (-14, -18)], W, c); ic.head(api, (-32, -36), 315, c); }
+            12 => {
+                ic.stroke(api, &[(-34, 46), (-34, 30), (0, 2)], W, ICON_DIM);
+                ic.stroke(api, &[(0, 46), (0, -18)], W, c);
+                ic.head(api, (0, -48), 0, c);
+            }
+            13 | 14 => {
+                ic.stroke(api, &[(8, 46), (8, -44)], W, ICON_DIM);
+                ic.stroke(api, &[(8, 46), (8, 16), (-14, -8)], W, c);
+                ic.head(api, (-32, -26), 315, c);
+            }
+            15 => {
+                // a boat: hull, cabin, mast
+                ic.tri(api, [(-44, 10), (44, 10), (30, 34)], c);
+                ic.tri(api, [(-44, 10), (30, 34), (-30, 34)], c);
+                ic.tri(api, [(-16, -10), (18, -10), (18, 10)], c);
+                ic.tri(api, [(-16, -10), (18, 10), (-16, 10)], c);
+                ic.stroke(api, &[(0, -10), (0, -40)], 4, c);
+                ic.stroke(api, &[(-40, 44), (-20, 40), (0, 44), (20, 40), (40, 44)], 3, c);
+            }
+            _ => { ic.stroke(api, &[(0, 46), (0, -18)], W, c); ic.head(api, (0, -48), 0, c); }
+        }
     }
 
     fn digit(api: &Api, x: i16, y: i16, n: u32, color: u16) {
@@ -411,31 +537,6 @@ mod device {
 
     /// A small turn arrow centred on (cx, cy): straight up, or a shaft up bending left/right (mode as arrow_mode),
     /// u-turn bends back down.
-    fn mini_arrow(api: &Api, cx: i16, cy: i16, mode: usize, uturn: bool, c: u16) {
-        if mode == 1 {
-            api.rect(cx - 6, cy - 12, 12, 46, c);
-            for i in 0..22i16 { api.rect(cx - i, cy - 34 + i, (2 * i + 1) as u16, 1, c); }
-            return;
-        }
-        let s: i16 = if mode == 0 { -1 } else { 1 };
-        // shaft up from the bottom to the bend
-        api.rect(cx - 6 - s * 12, cy - 8, 12, 42, c);
-        // across to the head
-        let (x0, x1) = if uturn { (cx - 16, cx + 16) } else if s > 0 { (cx - 18, cx + 10) } else { (cx - 10, cx + 18) };
-        api.rect(x0, cy - 14, (x1 - x0) as u16, 12, c);
-        if uturn {
-            // back down on the other side, head pointing down
-            api.rect(cx + s * 4 - 6 + s * 6, cy - 14, 12, 34, c);
-            for i in 0..18i16 { api.rect(cx + s * 10 - i, cy + 38 - i, (2 * i + 1) as u16, 1, c); }
-            return;
-        }
-        // head pointing left or right
-        for i in 0..22i16 {
-            let x = if s > 0 { cx + 31 - i } else { cx - 31 + i };
-            api.rect(x, cy - 8 - i, 1, (2 * i + 1) as u16, c);
-        }
-    }
-
     /// Big metres (the 7-segment digits), left edge at x, top at y; km with one decimal from 1000 m.
     fn distance_at(api: &Api, x0: i16, y: i16, d: u32, color: u16) {
         let (n, km) = distance_parts(d);
@@ -520,7 +621,7 @@ mod device {
                 center(api, 48, STATES[(self.state as usize).min(STATES.len() - 1)], MUTED);
             }
             let c = if self.stale { GREY } else { MINT };
-            arrow(api, arrow_mode(self.kind), c);
+            turn_icon(api, 233, 174, 150, self.kind, self.exit, c, true);
             if self.dist != NO_DIST { distance(api, self.dist, if self.stale { GREY } else { WHITE }); }
             center(api, 365, self.label().as_str(), WHITE);
             let road = core::str::from_utf8(&self.road[..self.road_len]).unwrap_or("");
@@ -971,7 +1072,7 @@ mod device {
             let c = if self.stale { GREY } else { MINT };
             // no metres (Google's "toward ..." banner): the arrow alone, in the middle (Master, 0.9)
             let ax = if self.dist == NO_DIST { 233 } else { 128 };
-            mini_arrow(api, ax, FOOT_Y + 44, arrow_mode(self.kind), self.kind == 7, c);
+            turn_icon(api, ax as i32, (FOOT_Y + 40) as i32, 76, self.kind, self.exit, c, false);
             if self.dist != NO_DIST { distance_at(api, 184, FOOT_Y + 10, self.dist, if self.stale { GREY } else { WHITE }); }
         }
 
@@ -1100,7 +1201,7 @@ mod device {
                 T_MANEUVER if body.len() >= 11 => {
                     // the turn is behind us: a new kind of turn, or the next one far away
                     let d = le32(body, 2);
-                    if self.buzz_from.is_some() && (body[0].min(9) != self.kind || d > BUZZ_STOP_M) {
+                    if self.buzz_from.is_some() && (body[0].min(17) != self.kind || d > BUZZ_STOP_M) {
                         self.motor_off(api);
                     } else if self.have_maneuver && d < self.dist {
                         self.moved_ms = api.now();
@@ -1115,7 +1216,7 @@ mod device {
                         }
                     }
                     self.have_maneuver = true;
-                    self.kind = body[0].min(9);
+                    self.kind = body[0].min(17);
                     self.exit = body[1];
                     self.dist = le32(body, 2);
                     let n = (body[10] as usize).min(body.len() - 11).min(self.road.len());

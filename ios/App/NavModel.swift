@@ -207,7 +207,7 @@ import UIKit
                                    scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
         }
         msgs += guideMessages(instruction: screenGuidance.instruction, road: screenGuidance.road,
-                              kind: screenGuidance.kind, exit: 0)
+                              kind: screenGuidance.kind, exit: screenGuidance.exitNo)
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
         road = screenGuidance.road

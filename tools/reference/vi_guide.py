@@ -23,8 +23,10 @@ _KINDS = [("улица", "phố"), ("ул.", "phố"), ("ул", "phố"), ("пр
           ("набережная", "bờ kè"), ("наб.", "bờ kè"), ("площадь", "quảng trường"), ("пл.", "quảng trường"),
           ("тупик", "ngõ cụt"), ("аллея", "lối đi"), ("мост", "cầu"), ("тоннель", "hầm"), ("дорога", "đường")]
 
-VERBS = {0: "Đi thẳng", 1: "Rẽ trái", 2: "Rẽ phải", 3: "Đi chếch trái", 4: "Đi chếch phải", 5: "Rẽ gấp trái",
-         6: "Rẽ gấp phải", 7: "Quay đầu", 8: "Vào vòng xuyến", 9: "Đến nơi"}
+VERBS = {0: "Đi thẳng", 1: "Rẽ trái", 2: "Rẽ phải", 3: "Giữ bên trái", 4: "Giữ bên phải", 5: "Rẽ gấp trái",
+         6: "Rẽ gấp phải", 7: "Quay đầu", 8: "Vào vòng xuyến", 9: "Đến nơi", 10: "Chếch trái", 11: "Chếch phải",
+         12: "Nhập làn", 13: "Vào lối rẽ bên trái", 14: "Vào lối rẽ bên phải", 15: "Lên phà",
+         16: "Điểm đến bên trái", 17: "Điểm đến bên phải"}
 
 _VERB_RE = re.compile(r"^(?:đi |rẽ|quay|chếch|giữ|nhập|tiếp tục|vào |ra |tại |ở |đến|tới|theo|bám|lên|xuống|hướng về)",
                       re.IGNORECASE)
@@ -124,6 +126,49 @@ def guide(instruction: str, road: str, kind: int, exit_no: int = 0) -> str:
         out = t if not verb else f"{verb}: {t}"
     out = out.strip()
     return cut(out[:1].upper() + out[1:])
+
+
+_K = lambda p: re.compile(p, re.IGNORECASE)  # noqa: E731
+_K_ROUND = _K(r"vòng xuyến|bùng binh|vòng xoay|roundabout|rotary")
+_K_EXIT = _K(r"lối ra (?:thứ )?(\d+)|(\d+)\s*(?:st|nd|rd|th)\s+exit|exit\s+(\d+)")
+_K_UTURN = _K(r"quay đầu|quay lại|u-turn|make a u")
+_K_FERRY = _K(r"\bphà\b|ferry")
+_K_DEST = _K(r"(?:điểm đến|đích|destination).*(?:bên|on the)\s+(trái|phải|left|right)")
+_K_MERGE = _K(r"nhập (?:vào|làn)|\bmerge")
+_K_RAMP = _K(r"lối ra|đường dẫn|lối nhánh|\bramp\b|take the exit|\bexit\b")
+_K_KEEP = _K(r"giữ (?:bên |làn )?(?:trái|phải)|đi (?:theo )?làn (?:bên )?(?:trái|phải)|keep (?:left|right)|\bfork")
+_K_SLIGHT = _K(r"chếch|hơi (?:rẽ|sang)|slight|\bbear\b")
+_K_SHARP = _K(r"gấp|gắt|ngoặt|sharp")
+_K_TURN = _K(r"\brẽ|quẹo|\bturn\b")
+_K_LEFT = _K(r"trái|\bleft\b")
+_K_RIGHT = _K(r"phải|\bright\b")
+
+
+def banner_kind(text: str, arrow: str | None) -> tuple[str | None, int]:
+    """The maneuver named by Google's banner (or a step's text), finer than the arrow read off the icon
+    (which tells only straight / left / right): slight, sharp, U-turn, roundabout exit, merge, ramp, keep/fork,
+    ferry, destination side. (kind, roundabout exit); (arrow, 0) when the text names none."""
+    t = " ".join((text or "").split())
+    side = "left" if _K_LEFT.search(t) else "right" if _K_RIGHT.search(t) else (
+        arrow if arrow in ("left", "right") else None)
+    if _K_ROUND.search(t):
+        m = _K_EXIT.search(t)
+        return "roundabout", next((int(x) for x in (m.groups() if m else ()) if x), 0)
+    if _K_UTURN.search(t):
+        return "uturn", 0
+    if _K_FERRY.search(t):
+        return "ferry", 0
+    m = _K_DEST.search(t)
+    if m:
+        return ("dest_left" if m.group(1).lower() in ("trái", "left") else "dest_right"), 0
+    if _K_MERGE.search(t):
+        return "merge", 0
+    if side:
+        for r, k in ((_K_KEEP, "keep_"), (_K_RAMP, "ramp_"), (_K_SLIGHT, "slight_"), (_K_SHARP, "sharp_"),
+                     (_K_TURN, "")):
+            if r.search(t):
+                return k + side, 0
+    return arrow, 0
 
 
 def merge_ocr(vi: str, ru: str) -> str:

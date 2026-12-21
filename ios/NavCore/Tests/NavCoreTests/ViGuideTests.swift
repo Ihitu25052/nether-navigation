@@ -25,6 +25,15 @@ final class ViGuideTests: XCTestCase {
         }
     }
 
+    func testKinds() {
+        for c in Self.golden["kinds"] as! [[String: Any]] {
+            let arrow = (c["arrow"] as? String).flatMap { ManeuverKind(rawValue: $0) }
+            let (k, ex) = ViGuide.bannerKind(c["text"] as! String, arrow: arrow)
+            XCTAssertEqual(k?.rawValue, c["kind"] as? String, c["text"] as! String)
+            XCTAssertEqual(ex, c["exit"] as! Int)
+        }
+    }
+
     func testCut() {
         let t = ViGuide.cut(String(repeating: "ệ", count: 100))
         XCTAssertEqual(t, String(repeating: "ệ", count: 40))

@@ -13,6 +13,8 @@ public enum Junction {
     static let kinds: [ManeuverKind: (Int, Int, Int)] = [
         .left: (-90, -150, -30), .right: (90, 30, 150), .sharpLeft: (-135, -175, -95),
         .sharpRight: (135, 95, 175), .keepLeft: (-25, -60, -3), .keepRight: (25, 3, 60),
+        // v0.7 kinds named by Google's banner
+        .slightLeft: (-25, -60, -3), .slightRight: (25, 3, 60), .rampLeft: (-25, -60, -3), .rampRight: (25, 3, 60),
     ]
 
     public typealias P = (x: Double, y: Double)

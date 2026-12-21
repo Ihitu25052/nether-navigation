@@ -91,6 +91,8 @@ public struct ScreenGuidance: Sendable {
     public private(set) var kind: ManeuverKind = .straight
     public private(set) var dist: Int?
     public private(set) var road = ""
+    /// Roundabout exit named on the banner (0 = none).
+    public private(set) var exitNo = 0
     /// The banner's whole text (OCR), for the watch's instruction line (ViGuide).
     public private(set) var instruction = ""
     public private(set) var thenKind: ManeuverKind?
@@ -356,7 +358,10 @@ public struct ScreenGuidance: Sendable {
         let reading = rep.reading
         let text = ScreenText.banner(rep.bannerLines)
         footer = ScreenText.footer(rep.footerLines)
-        let newKind = reading.arrow ?? kind
+        // the banner's words name the maneuver finer than the arrow icon does (slight, sharp, roundabout exit ...)
+        let (named, exitNo) = ViGuide.bannerKind(text.instruction, arrow: reading.arrow)
+        let newKind = named ?? kind
+        self.exitNo = exitNo
         let prevState = state
         // a new step: another street or arrow, or the distance grew (Google moved on to the next instruction)
         var isNew = n == 1 || text.road != road || newKind != kind
@@ -379,7 +384,8 @@ public struct ScreenGuidance: Sendable {
                 out.append(try enc.alert(.arrive))
             }
         } else {
-            out.append(try enc.maneuver(kind, dist: dist.map { UInt32(max(0, $0)) } ?? noDist, road: road, newStep: isNew))
+            out.append(try enc.maneuver(kind, dist: dist.map { UInt32(max(0, $0)) } ?? noDist, road: road,
+                                        exit: UInt8(clamping: exitNo), newStep: isNew))
             if let d = dist, kind != .straight, let a = alerter.update(step: step, dist: d) {
                 out.append(try enc.alert(a))
             }
