@@ -221,7 +221,49 @@ def find_puck(a, top: int) -> tuple[float, float]:
         sd = math.sqrt(float(((xs - mx) ** 2).mean() + ((ys - my) ** 2).mean()) / 2)
         if sd < HALO_SPREAD * W:
             return mx, my
+        # other blue on the map too (Google's tip bubble, a far route line): the round blob among them
+        blob = halo_blob(m, W)
+        if blob is not None:
+            (bx, by), (x0, y0, x1, y1) = blob
+            fx, fy = W * PUCK_AT[0], H * PUCK_AT[1]
+            # the blob may hold the street label under the marker too: Google's own spot when it is inside
+            return (fx, fy) if x0 <= fx <= x1 and y0 <= fy <= y1 else (bx, by)
     return W * PUCK_AT[0], H * PUCK_AT[1]
+
+
+def halo_blob(m, W: int):
+    """Centre and box of the biggest round, filled blob in the halo mask (looked at in 2x2 cells), or None."""
+    H = m.shape[0]
+    h2, w2 = H // 2, W // 2
+    g = m[:h2 * 2, :w2 * 2].reshape(h2, 2, w2, 2).any(axis=(1, 3))
+    seen = np.zeros_like(g)
+    k = W / REF_W
+    min_cells = HALO_MIN * k * k / 16
+    best = None
+    for y0, x0 in zip(*np.nonzero(g)):
+        if seen[y0, x0]:
+            continue
+        stack, cells = [(y0, x0)], []
+        seen[y0, x0] = True
+        while stack:
+            y, x = stack.pop()
+            cells.append((y, x))
+            for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                if 0 <= yy < h2 and 0 <= xx < w2 and g[yy, xx] and not seen[yy, xx]:
+                    seen[yy, xx] = True
+                    stack.append((yy, xx))
+        n = len(cells)
+        if n < min_cells:
+            continue
+        ys = [c[0] for c in cells]
+        xs = [c[1] for c in cells]
+        bw, bh = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        if not 0.6 <= bw / bh <= 1.6 or n < 0.45 * bw * bh:
+            continue
+        if best is None or n > best[0]:
+            best = (n, (2 * sum(xs) / n + 1, 2 * sum(ys) / n + 1),
+                    (2 * min(xs), 2 * min(ys), 2 * max(xs) + 2, 2 * max(ys) + 2))
+    return None if best is None else (best[1], best[2])
 
 
 def _runs(hits: list[tuple[float, bool]]) -> list[list[float]]:

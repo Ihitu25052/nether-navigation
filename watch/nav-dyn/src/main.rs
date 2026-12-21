@@ -617,12 +617,21 @@ mod device {
         }
 
         fn draw_turn(&self, api: &Api) {
-            if self.stale { banner(api); } else if !self.draw_guide(api) {
+            let guided = !self.stale && self.draw_guide(api);
+            if self.stale { banner(api); } else if !guided {
                 center(api, 48, STATES[(self.state as usize).min(STATES.len() - 1)], MUTED);
             }
             let c = if self.stale { GREY } else { MINT };
-            turn_icon(api, 233, 174, 150, self.kind, self.exit, c, true);
-            if self.dist != NO_DIST { distance(api, self.dist, if self.stale { GREY } else { WHITE }); }
+            let has_dist = self.dist != NO_DIST;
+            // v16: the Vietnamese line already says what to do and where, so no English label or street under it;
+            // with no metres either (Google shows none on "về phía ..."), the arrow sits bigger in the middle
+            if guided && !has_dist {
+                turn_icon(api, 233, 250, 190, self.kind, self.exit, c, true);
+                return;
+            }
+            if guided { turn_icon(api, 233, 182, 130, self.kind, self.exit, c, true); } else { turn_icon(api, 233, 174, 150, self.kind, self.exit, c, true); }
+            if has_dist { distance(api, self.dist, if self.stale { GREY } else { WHITE }); }
+            if guided { return; }
             center(api, 365, self.label().as_str(), WHITE);
             let road = core::str::from_utf8(&self.road[..self.road_len]).unwrap_or("");
             center(api, 401, road, MUTED);

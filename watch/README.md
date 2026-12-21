@@ -4,6 +4,9 @@ Chép `nav-dyn/` vào `sdk/examples/` của cmf-watch-sdk (commit fcee9c65, thê
 (`cargo build --release -p nav-dyn`, rồi pack bằng `wp2apps`). Đã chạy đạt trên trình giả lập SDK (8/8 ACK, 6/6 khung hình).
 Chưa cài lên đồng hồ thật.
 
+v16 (app 1.2.1): màn hình mũi tên khi có dòng chữ tiếng Việt thì bỏ nhãn tiếng Anh và tên phố bên dưới; không có số mét
+(Google không hiện mét ở bước "về phía ...") thì mũi tên to ở giữa. Gói: `scripts/build-app nav-dyn 16` (114285 B, sha256 43c5e9ae…fe70).
+
 v15 (app 1.2): khi gần (thang ≤ 300 m) đường vẽ thành dải có viền: vẽ viền của mọi đường trước rồi mới tô ruột,
 nên chỗ giao nhau liền mạch; to nhỏ theo cấp (đường lớn cam, phố xám sáng, ngõ xám), tuyến cyan có viền đen ở trên cùng.
 Gói: `scripts/build-app nav-dyn 15` (114189 B, sha256 0bda4d56…e8dd). Dải rộng dùng bút tròn (mép đường chéo không bị bậc thang).

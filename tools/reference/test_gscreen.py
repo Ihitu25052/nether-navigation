@@ -47,6 +47,22 @@ class Screenshots(unittest.TestCase):
                 raw = g.map_metres(s, width, align=False)[-1]
                 self.assertEqual(raw[0] > 0, want["route_dir"] == "up-right", name)
 
+    def test_marker_beside_google_tip_bubble(self):
+        """Standing, heading-up, a blue tip bubble on the map (IMG_5759): the marker is the round blue disc mid-screen,
+        not Google's usual spot low on the screen."""
+        from PIL import Image
+        name = "IMG_5759_ru_night_standing_bubble.png"
+        if not (SAMPLES / name).exists():
+            self.skipTest(name)
+        im = Image.open(SAMPLES / name)
+        s = g.read(im)
+        x, y = s.puck
+        self.assertAlmostEqual(x / im.size[0], 0.5, delta=0.03)
+        self.assertAlmostEqual(y / im.size[1], 0.54, delta=0.03)
+        self.assertEqual((s.arrow, s.then_arrow), ("straight", "right"))
+        raw = g.map_metres(s, im.size[0], align=False)
+        self.assertGreater(raw[-1][0], 0)  # the route goes off to the right
+
     def test_reads_roads_around_the_route(self):
         from PIL import Image
         for name in EXPECT:

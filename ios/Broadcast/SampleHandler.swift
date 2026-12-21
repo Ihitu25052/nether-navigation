@@ -122,13 +122,33 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return Double(i.width * i.height) / Double(max(1e-9, min(a.width * a.height, b.width * b.height)))
     }
 
+    /// Vision's own names for the wanted languages (Vietnamese is "vi-VT" there, not "vi-VN"), matched by the
+    /// language part; languages this iOS cannot read are left out.
+    private static var supportedCache: [String: [String]] = [:]
+    private static func supported(_ want: [String], _ req: VNRecognizeTextRequest) -> [String] {
+        let key = want.joined(separator: ",")
+        if let c = supportedCache[key] { return c }
+        let have = (try? req.supportedRecognitionLanguages()) ?? []
+        let lang = { (s: String) in s.split(separator: "-").first.map { String($0).lowercased() } ?? s.lowercased() }
+        let out = want.compactMap { w in have.first { $0 == w } ?? have.first { lang($0) == lang(w) } }
+        let use = out.isEmpty ? ["en-US"] : out
+        supportedCache[key] = use
+        return use
+    }
+
     private func observations(_ pb: CVPixelBuffer, _ roi: CGRect, _ langs: [String]) -> [(String, CGRect)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
-        req.recognitionLanguages = langs
+        req.recognitionLanguages = Self.supported(langs, req)
         req.usesLanguageCorrection = false
         req.regionOfInterest = roi
-        try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        } catch {
+            // a language this iOS does not read makes Vision refuse the whole request: try once more in English
+            req.recognitionLanguages = ["en-US"]
+            try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        }
         let obs = (req.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
         return obs.compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
     }
