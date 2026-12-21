@@ -116,6 +116,19 @@ final class VectorTests: XCTestCase {
         XCTAssertEqual(Vector.autoScale(dist: nil, speedKmh: 60), 300)
     }
 
+    func testSnapPose() {
+        let roads: [Vector.Line] = [(1, [(0, -200), (0, 200)]), (1, [(-200, 50), (200, 50)])]
+        func eq(_ a: (x: Double, y: Double, course: Double?), _ b: (Double, Double, Double), line: UInt = #line) {
+            XCTAssertEqual(a.x, b.0, line: line); XCTAssertEqual(a.y, b.1, line: line); XCTAssertEqual(a.course, b.2, line: line)
+        }
+        eq(Vector.snapPose(x: 8, y: 0, course: 10, moving: true, lines: roads), (0, 0, 0))
+        eq(Vector.snapPose(x: 8, y: 0, course: 175, moving: true, lines: roads), (0, 0, 180))
+        eq(Vector.snapPose(x: 3, y: 42, course: 85, moving: true, lines: roads), (3, 50, 90))
+        eq(Vector.snapPose(x: 30, y: 0, course: 0, moving: true, lines: roads), (30, 0, 0))
+        eq(Vector.snapPose(x: 5, y: 0, course: 123, moving: false, lines: roads), (0, 0, 123))
+        eq(Vector.snapPose(x: 4, y: 0, course: 0, moving: true, lines: roads, route: [(12, -100), (12, 100)]), (12, 0, 0))
+    }
+
     func testRouteAgreesWithTheChip() {
         let osm: [Vector.P] = [(0, 0), (0, 200)]
         let google: [Vector.P] = [(0, 0), (0, 40), (150, 45)]

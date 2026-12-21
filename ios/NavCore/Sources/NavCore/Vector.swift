@@ -301,6 +301,56 @@ public enum Vector {
         return (osm, false)
     }
 
+    public static let snapRouteM = 20.0, snapRoadM = 15.0, snapHeadTol = 40.0, snapHeadKeep = 25.0
+
+    static func bearing(_ a: P, _ b: P) -> Double {
+        let d = atan2(b.x - a.x, b.y - a.y) * 180 / .pi
+        return (d.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    static func hdiff(_ a: Double, _ b: Double) -> Double {
+        abs(((a - b + 540).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) - 180)
+    }
+
+    /// The rider put on the road the map shows (map matching, on the phone): GPS is often 5-30 m off, which put the
+    /// watch's arrow beside the road and the route line away from it. Route first, then roads going the same way;
+    /// standing, only the nearest within the distance. Twin of vector.snap_pose.
+    public static func snapPose(x: Double, y: Double, course: Double?, moving: Bool, lines: [Line],
+                                route: [P] = []) -> (x: Double, y: Double, course: Double?) {
+        let useDir = moving && course != nil
+        func bestOn(_ ls: [[P]], _ limit: Double) -> (d: Double, q: P, brg: Double)? {
+            var best: (d: Double, q: P, brg: Double)?
+            for pts in ls where pts.count >= 2 {
+                for i in 1..<pts.count {
+                    let a = pts[i - 1], b = pts[i]
+                    let dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
+                    if l2 < 1e-6 { continue }
+                    let t = max(0, min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2))
+                    let q: P = (a.x + t * dx, a.y + t * dy)
+                    let d = hypot(x - q.x, y - q.y)
+                    if d > limit { continue }
+                    if let b0 = best, d >= b0.d { continue }
+                    var brg = bearing(a, b)
+                    if useDir, let c = course {
+                        if min(hdiff(brg, c), hdiff((brg + 180).truncatingRemainder(dividingBy: 360), c)) > snapHeadTol {
+                            continue
+                        }
+                        if hdiff(brg, c) > 90 { brg = (brg + 180).truncatingRemainder(dividingBy: 360) }
+                    }
+                    best = (d, q, brg)
+                }
+            }
+            return best
+        }
+        var hit = route.count >= 2 ? bestOn([route], snapRouteM) : nil
+        if hit == nil { hit = bestOn(lines.map(\.pts), snapRoadM) }
+        guard let h = hit else { return (x, y, course) }
+        var c = course
+        if useDir, let c0 = course, hdiff(h.brg, c0) <= snapHeadKeep { c = h.brg }
+        func r(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+        return (r(h.q.x), r(h.q.y), c.map(r))
+    }
+
     public static func fnv8(_ data: [UInt8]) -> UInt8 {
         var h: UInt32 = 0x811C_9DC5
         for b in data { h = (h ^ UInt32(b)) &* 0x0100_0193 }

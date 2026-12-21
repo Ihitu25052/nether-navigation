@@ -163,6 +163,22 @@ class Messages(unittest.TestCase):
         # Google's line read wrong (straight on) while OSM turns right as the chip says: OSM
         self.assertEqual(v.choose_route(google, osm, turn=1), (google, False))
 
+    def test_snap_pose(self):
+        roads = [(1, [(0.0, -200.0), (0.0, 200.0)]), (1, [(-200.0, 50.0), (200.0, 50.0)])]
+        # moving north 8 m east of the north-south road, GPS course 10° off: on the road, heading the road's
+        self.assertEqual(v.snap_pose(8.0, 0.0, 10.0, True, roads), (0.0, 0.0, 0.0))
+        # going south on it: the road's bearing the other way round
+        self.assertEqual(v.snap_pose(8.0, 0.0, 175.0, True, roads), (0.0, 0.0, 180.0))
+        # near the crossing, heading east: the east-west road, not the nearer north-south one
+        self.assertEqual(v.snap_pose(3.0, 42.0, 85.0, True, roads), (3.0, 50.0, 90.0))
+        # too far: left as is
+        self.assertEqual(v.snap_pose(30.0, 0.0, 0.0, True, roads), (30.0, 0.0, 0.0))
+        # standing: nearest road, compass heading kept
+        self.assertEqual(v.snap_pose(5.0, 0.0, 123.0, False, roads), (0.0, 0.0, 123.0))
+        # the route drawn wins over a nearer road
+        route = [(12.0, -100.0), (12.0, 100.0)]
+        self.assertEqual(v.snap_pose(4.0, 0.0, 0.0, True, roads, route), (12.0, 0.0, 0.0))
+
     def test_choose_route(self):
         osm = [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0)]
         near = [(2.0, 0.0), (3.0, 101.0), (100.0, 103.0)]          # Google's line a few metres off: OSM drawn

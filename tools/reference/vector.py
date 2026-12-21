@@ -294,6 +294,59 @@ def fit_scale(line_at, roads, steps=SCALE_STEPS):
     return good[len(good) // 2]
 
 
+SNAP_ROUTE_M = 20.0        # the rider within this of the route drawn: put on it
+SNAP_ROAD_M = 15.0         # else within this of a road going the rider's way: put on that road
+SNAP_HEAD_TOL = 40.0       # degrees between the rider's course and the road
+SNAP_HEAD_KEEP = 25.0      # within this, the road's own bearing is the heading (steadier than GPS course)
+
+
+def _bearing(a, b) -> float:
+    return math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 360
+
+
+def _hdiff(a: float, b: float) -> float:
+    return abs((a - b + 540) % 360 - 180)
+
+
+def snap_pose(x: float, y: float, course: float | None, moving: bool, lines, route=()):
+    """The rider put on the road the map shows (map matching, on the phone): GPS is often 5-30 m off, which put the
+    watch's arrow beside the road and the route line away from it. Route first, then roads going the same way;
+    standing (no trusted course), only the nearest within the distance. Returns (x, y, course)."""
+    def best_on(lines_, limit, need_dir):
+        best = None
+        for pts in lines_:
+            for a, b in zip(pts, pts[1:]):
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                L2 = dx * dx + dy * dy
+                if L2 < 1e-6:
+                    continue
+                t = max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / L2))
+                q = (a[0] + t * dx, a[1] + t * dy)
+                d = math.hypot(x - q[0], y - q[1])
+                if d > limit or (best is not None and d >= best[0]):
+                    continue
+                brg = _bearing(a, b)
+                if need_dir and course is not None:
+                    diff = min(_hdiff(brg, course), _hdiff((brg + 180) % 360, course))
+                    if diff > SNAP_HEAD_TOL:
+                        continue
+                    if _hdiff(brg, course) > 90:
+                        brg = (brg + 180) % 360
+                best = (d, q, brg)
+        return best
+
+    use_dir = moving and course is not None
+    hit = best_on([list(route)], SNAP_ROUTE_M, use_dir) if len(route) >= 2 else None
+    if hit is None:
+        hit = best_on([pts for _, pts in lines], SNAP_ROAD_M, use_dir)
+    if hit is None:
+        return x, y, course
+    _, q, brg = hit
+    if use_dir and _hdiff(brg, course) <= SNAP_HEAD_KEEP:
+        course = brg
+    return round(q[0], 3), round(q[1], 3), (None if course is None else round(course, 3))
+
+
 def fnv8(data: bytes) -> int:
     """A tile's version: FNV-1a 32 of its bytes folded to 1..255 (0 = empty slot)."""
     h = 0x811C9DC5

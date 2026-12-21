@@ -499,9 +499,14 @@ import UIKit
             if d >= 4 { vectorCourse = c }
         }
         let w = vector.world
-        let p = w.xy(loc.coordinate.latitude, loc.coordinate.longitude)
+        let raw = w.xy(loc.coordinate.latitude, loc.coordinate.longitude)
         let age = Int(max(0, min(5, Date().timeIntervalSince(loc.timestamp))) * 1000)
         let r = route.map { w.xy($0.lat, $0.lon) }
+        // the rider put on the road the map shows (GPS is often 5-30 m off): arrow and route line meet on the road
+        let snapped = Vector.snapPose(x: raw.x, y: raw.y, course: vectorCourse ?? (loc.course >= 0 ? loc.course : nil),
+                                      moving: v > 1.5, lines: w.lines, route: r)
+        let p = (x: snapped.x, y: snapped.y)
+        if v > 1.5, let c = snapped.course { vectorCourse = c }
         if let m = try? vector.messages(&enc, x: p.x, y: p.y, course: vectorCourse ?? loc.course, speed: v > 1.5 ? v : 0,
                                         scale: scale, t: Date().timeIntervalSinceReferenceDate, route: r, ageMs: age) {
             out += m
