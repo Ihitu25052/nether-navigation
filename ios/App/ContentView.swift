@@ -200,6 +200,9 @@ struct SettingsView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                             LabeledContent("Bản đồ vector", value: model.vectorInfo)
                             if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
+                            Text("Có điểm đến (chia sẻ từ Google Maps) thì iPhone tải sẵn cả tuyến OSM cho xe máy, chỉ để vẽ lên đồng hồ. Rẽ ở đâu, rẽ hướng nào, số mét và chữ vẫn theo Google; chỗ nào tuyến xanh của Google khác thì vẽ theo Google, đi lệch tuyến thì tự tải lại.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            if let p = model.planInfo { LabeledContent("Tuyến vẽ sẵn", value: p) }
                         } else if model.mapStyle == "screen" {
                             Text("Đồng hồ hiện chính bản đồ Google trên iPhone, thu nhỏ lại (4 màu: nền, toà nhà, đường, tuyến xanh), khoảng 1–2 lần mỗi giây.")
                                 .font(.footnote).foregroundStyle(.secondary)

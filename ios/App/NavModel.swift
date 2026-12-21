@@ -44,6 +44,12 @@ import UIKit
     @Published var destinationText = ""
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var mkRoute: MKRoute?
+    /// OSM route of the whole trip (Valhalla), only to draw on the watch; Google's screen still guides (Master).
+    @Published private(set) var planInfo: String?
+    private var plan: [(lat: Double, lon: Double)] = []
+    private var planSeg = 0
+    private var planAsked = Date.distantPast
+    private var planTask: Task<Void, Never>?
     @Published private(set) var running = false
     @Published private(set) var demo = false
     @Published private(set) var busy = false
@@ -207,12 +213,23 @@ import UIKit
         if usesVector, let loc = location {
             // OSM's route ahead follows the drawn roads; Google's own line when it leads where OSM has no road
             let w = vector.world
-            let pick = Vector.chooseRoute(osm: screenGuidance.routeAhead.map { w.xy($0.lat, $0.lon) },
+            // the OSM route of the whole trip (from the shared link) when the rider is on it: only drawn,
+            // and Google's own line still wins where the two differ
+            var osmAhead = screenGuidance.routeAhead
+            if usesGoogleScreen, !plan.isEmpty {
+                if let a = Plan.aheadLatLon(plan, at: (loc.coordinate.latitude, loc.coordinate.longitude), hint: planSeg) {
+                    planSeg = a.seg
+                    osmAhead = a.route
+                } else if running {
+                    fetchPlan(from: loc.coordinate) // left the planned route: a new one from here
+                }
+            }
+            let pick = Vector.chooseRoute(osm: osmAhead.map { w.xy($0.lat, $0.lon) },
                                           google: screenGuidance.googleRouteAhead.map { w.xy($0.lat, $0.lon) },
                                           turn: Vector.turnSide(banner: screenGuidance.kind,
                                                                 then: screenGuidance.thenKind))
             routeFromGoogle = pick.google
-            let route = pick.google ? screenGuidance.googleRouteAhead : screenGuidance.routeAhead
+            let route = pick.google ? screenGuidance.googleRouteAhead : osmAhead
             shownRoute = route.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
             msgs += vectorMessages(at: loc, route: route,
                                    scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist, speedKmh: max(0, loc.speed) * 3.6)
@@ -259,11 +276,39 @@ import UIKit
             let here = location?.coordinate
             let item = try await MapKitProvider.resolve(input, near: here)
             destination = item
+            plan = []
             guard let here else { throw NavError.noGPS }
+            fetchPlan(from: here)
             try await route(from: here, to: item)
             if start { self.start() }
         } catch {
             self.error = message(error)
+        }
+    }
+
+    /// Asks Valhalla (free, OSM, motor_scooter) for the whole trip to the destination; at most every 20 s.
+    func fetchPlan(from: CLLocationCoordinate2D) {
+        guard let to = destination?.placemark.coordinate, planTask == nil,
+              Date().timeIntervalSince(planAsked) > 20,
+              let url = Plan.requestURL(from: (from.latitude, from.longitude), to: (to.latitude, to.longitude))
+        else { return }
+        planAsked = Date()
+        planTask = Task { [weak self] in
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            var pts: [(lat: Double, lon: Double)] = []
+            if let res = try? await URLSession.shared.data(for: req), (res.1 as? HTTPURLResponse)?.statusCode == 200 {
+                pts = Plan.parseResponse(res.0)
+            }
+            guard let self else { return }
+            self.planTask = nil
+            if pts.count >= 2 {
+                self.plan = pts
+                self.planSeg = 0
+                self.planInfo = "Tuyến OSM vẽ sẵn: \(pts.count) điểm"
+            } else {
+                self.planInfo = "Không tải được tuyến OSM (ở Nga thử bật VPN)"
+            }
         }
     }
 
@@ -316,6 +361,8 @@ import UIKit
     func clearRoute() {
         if running { stop() }
         destination = nil
+        plan = []
+        planInfo = nil
         mkRoute = nil
         guidance = nil
         destinationText = ""
