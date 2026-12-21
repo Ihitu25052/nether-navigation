@@ -85,6 +85,48 @@ def auto_scale(dist: int | None) -> int:
     return 60 if dist < 50 else 100 if dist < 100 else 200 if dist < 150 else 300 if dist < 250 else 500
 
 
+ROUTE_MATCH_M = 12.0       # Google's route (read off the screen) this close to the OSM route: draw the OSM one
+ROUTE_CHECK_M = 150.0      # over this much of the way ahead
+
+
+def _seg_dist(p, a, b) -> float:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    t = 0.0 if n == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def _samples(line, step: float, upto: float):
+    out = [line[0]]
+    done = 0.0
+    for a, b in zip(line, line[1:]):
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        k = 1
+        while done + k * step <= done + L and len(out) * step <= upto:
+            t = k * step / L
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+            k += 1
+        done += L
+        if done >= upto:
+            break
+    return out
+
+
+def choose_route(osm_route, google_route, match_m: float = ROUTE_MATCH_M, check_m: float = ROUTE_CHECK_M):
+    """The route to draw (trip-frame metres) and whether it is Google's: the OSM route ahead follows the roads
+    exactly, but where Google leads along a road OSM lacks (or the OSM guess went another way), Google's own line,
+    read off the screen, is drawn instead (Master, 2026-12-21)."""
+    if len(google_route) < 2:
+        return osm_route, False
+    if len(osm_route) < 2:
+        return google_route, True
+    d = [min(_seg_dist(p, a, b) for a, b in zip(osm_route, osm_route[1:]))
+         for p in _samples(google_route, 10.0, check_m)]
+    if max(d) > 2 * match_m or sum(d) / len(d) > match_m:
+        return google_route, True
+    return osm_route, False
+
+
 def fnv8(data: bytes) -> int:
     """A tile's version: FNV-1a 32 of its bytes folded to 1..255 (0 = empty slot)."""
     h = 0x811C9DC5

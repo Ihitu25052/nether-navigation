@@ -80,6 +80,7 @@ import UIKit
     /// OpenFreeMap: the tile URL template (from its TileJSON) and the roads of the z14 tiles already downloaded
     private var ofmTemplate: String?
     private var ofmTiles: [String: [Vector.Way]] = [:]
+    private var routeFromGoogle = false
     private var lastGuide = ""
     private var lastGuideAt = Date.distantPast
     /// The instruction line last sent to the watch (shown in the app too).
@@ -197,7 +198,12 @@ import UIKit
         }
         guard !msgs.isEmpty else { return }
         if usesVector, let loc = location {
-            msgs += vectorMessages(at: loc, route: screenGuidance.routeAhead,
+            // OSM's route ahead follows the drawn roads; Google's own line when it leads where OSM has no road
+            let w = vector.world
+            let pick = Vector.chooseRoute(osm: screenGuidance.routeAhead.map { w.xy($0.lat, $0.lon) },
+                                          google: screenGuidance.googleRouteAhead.map { w.xy($0.lat, $0.lon) })
+            routeFromGoogle = pick.google
+            msgs += vectorMessages(at: loc, route: pick.google ? screenGuidance.googleRouteAhead : screenGuidance.routeAhead,
                                    scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
         }
         msgs += guideMessages(instruction: screenGuidance.instruction, road: screenGuidance.road,
@@ -476,7 +482,8 @@ import UIKit
     private func updateVectorInfo() {
         let held = vector.slots.map { s in "\(s.filter { $0.ver != 0 }.count)/\(s.count) ô trên đồng hồ" }
             ?? (vector.world.origin == nil ? "đang tải bản đồ" : "đồng hồ chưa trả lời (cần Nav v13)")
-        let src = vectorRoadsFromApple ? " (Apple)" : vectorHasOsm ? " (OSM)" : ""
+        let src = (vectorRoadsFromApple ? " (Apple)" : vectorHasOsm ? " (OSM)" : "")
+            + (routeFromGoogle ? " · tuyến theo Google" : "")
         let info = "\(held) · đã gửi \(vector.tilesSent) ô · \(vector.world.lines.count) đường\(src)"
         if info != vectorInfo { vectorInfo = info }
     }

@@ -255,6 +255,9 @@ public struct ScreenGuidance: Sendable {
     /// The route ahead for the vector map, (lat, lon): rider -> the crossing -> its exit when the crossing is found,
     /// else straight on along the rider's road towards the turn. Empty when the rider is on no known road.
     public private(set) var routeAhead: [(lat: Double, lon: Double)] = []
+    /// Google's own route line read off the screen, in (lat, lon) around the rider (vector map: drawn where OSM
+    /// lacks the road Google leads along; Vector.chooseRoute picks).
+    public private(set) var googleRouteAhead: [(lat: Double, lon: Double)] = []
 
     mutating func aheadRoute() -> [(lat: Double, lon: Double)] {
         guard let rider, let origin = layer.fetchedAt, let g = roadGraph() else { return [] }
@@ -267,6 +270,17 @@ public struct ScreenGuidance: Sendable {
         let walk = g.walk(ahead, behind, min(600, Double(max(100, dist ?? 400))))
         return ([q] + walk.dropFirst()).map(ll)
     }
+    /// Google's route pixels -> (lat, lon): the screen is north-up (Google "keep north up") or turned by Google's
+    /// heading, taken as the rider's course; metres per pixel as estimated from the banner's distance.
+    func screenRoute(_ r: ScreenReading, width: Int) -> [(lat: Double, lon: Double)] {
+        guard let rider else { return [] }
+        let h = (movingCourse ?? rider.course) * .pi / 180
+        let pts = GScreen.mapMetres(r, width: width, metresPerPx: metresPerPx, angle: northUp ? 0 : -h)
+        guard pts.count >= 2 else { return [] }
+        let kx = Osm.earthR * cos(rider.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        return pts.map { (lat: rider.lat + Double($0.1) / ky, lon: rider.lon + Double($0.0) / kx) }
+    }
+
     /// Google's own route starts this far from the rider (lost under the marker): the crossing's road is drawn.
     static let routeLostM = 30.0
 
@@ -380,6 +394,7 @@ public struct ScreenGuidance: Sendable {
                 // the watch draws the map: only where the route goes on the downloaded roads (NavModel sends it)
                 junction = findJunction()
                 routeAhead = aheadRoute()
+                googleRouteAhead = screenRoute(reading, width: rep.width)
             } else {
             if v04 && junctions {
                 junction = findJunction()

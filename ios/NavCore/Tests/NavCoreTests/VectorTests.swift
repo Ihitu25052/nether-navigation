@@ -95,6 +95,20 @@ final class VectorTests: XCTestCase {
         XCTAssertThrowsError(try TilesHeld(Data([0x81, 1, 1])))
     }
 
+    func testChooseRoute() {
+        let osm: [Vector.P] = [(0, 0), (0, 100), (100, 100)]
+        let near: [Vector.P] = [(2, 0), (3, 101), (100, 103)]
+        let other: [Vector.P] = [(0, 0), (0, 50), (-80, 60)]
+        let a = Vector.chooseRoute(osm: osm, google: near)
+        XCTAssertFalse(a.google)
+        XCTAssertEqual(a.route.map { $0.x }, osm.map { $0.x })
+        let b = Vector.chooseRoute(osm: osm, google: other)
+        XCTAssertTrue(b.google)
+        XCTAssertEqual(b.route.map { $0.y }, other.map { $0.y })
+        XCTAssertTrue(Vector.chooseRoute(osm: [], google: near).google)
+        XCTAssertFalse(Vector.chooseRoute(osm: osm, google: []).google)
+    }
+
     func testAutoScale() {
         XCTAssertEqual([nil, 10, 49, 50, 99, 100, 149, 200, 260].map { Vector.autoScale(dist: $0) },
                        [500, 60, 60, 100, 100, 200, 200, 300, 500])

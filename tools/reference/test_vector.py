@@ -149,6 +149,15 @@ class Messages(unittest.TestCase):
         self.assertEqual([v.auto_scale(d) for d in (None, 10, 49, 50, 99, 100, 149, 200, 260)],
                          [500, 60, 60, 100, 100, 200, 200, 300, 500])
 
+    def test_choose_route(self):
+        osm = [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0)]
+        near = [(2.0, 0.0), (3.0, 101.0), (100.0, 103.0)]          # Google's line a few metres off: OSM drawn
+        other = [(0.0, 0.0), (0.0, 50.0), (-80.0, 60.0)]          # Google turns into a lane OSM lacks
+        self.assertEqual(v.choose_route(osm, near), (osm, False))
+        self.assertEqual(v.choose_route(osm, other), (other, True))
+        self.assertEqual(v.choose_route([], near), (near, True))
+        self.assertEqual(v.choose_route(osm, []), (osm, False))
+
     def test_fnv8(self):
         self.assertEqual(v.fnv8(b""), v.fnv8(b"") or 1)
         self.assertNotEqual(v.fnv8(b"abc"), 0)

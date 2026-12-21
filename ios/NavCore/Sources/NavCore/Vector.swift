@@ -92,6 +92,47 @@ public enum Vector {
         return d < 50 ? 60 : d < 100 ? 100 : d < 150 ? 200 : d < 250 ? 300 : 500
     }
 
+    public static let routeMatchM = 12.0
+    public static let routeCheckM = 150.0
+
+    static func segDist(_ p: P, _ a: P, _ b: P) -> Double {
+        let dx = b.x - a.x, dy = b.y - a.y, n = dx * dx + dy * dy
+        let t = n == 0 ? 0 : max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / n))
+        return hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
+    }
+
+    static func samples(_ line: [P], step: Double, upto: Double) -> [P] {
+        var out: [P] = [line[0]]
+        var done = 0.0
+        for i in 1..<line.count {
+            let a = line[i - 1], b = line[i]
+            let L = hypot(b.x - a.x, b.y - a.y)
+            var k = 1.0
+            while k * step <= L && Double(out.count) * step <= upto {
+                let t = k * step / L
+                out.append((a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)))
+                k += 1
+            }
+            done += L
+            if done >= upto { break }
+        }
+        return out
+    }
+
+    /// The route to draw (trip-frame metres) and whether it is Google's: the OSM route ahead follows the roads
+    /// exactly, but where Google leads along a road OSM lacks (or the OSM guess went another way), Google's own line,
+    /// read off the screen, is drawn instead (Master, 2026-12-21). Twin of vector.choose_route.
+    public static func chooseRoute(osm: [P], google: [P], matchM: Double = routeMatchM,
+                                   checkM: Double = routeCheckM) -> (route: [P], google: Bool) {
+        if google.count < 2 { return (osm, false) }
+        if osm.count < 2 { return (google, true) }
+        let d = samples(google, step: 10, upto: checkM).map { p in
+            (1..<osm.count).map { segDist(p, osm[$0 - 1], osm[$0]) }.min()!
+        }
+        if d.max()! > 2 * matchM || d.reduce(0, +) / Double(d.count) > matchM { return (google, true) }
+        return (osm, false)
+    }
+
     public static func fnv8(_ data: [UInt8]) -> UInt8 {
         var h: UInt32 = 0x811C_9DC5
         for b in data { h = (h ^ UInt32(b)) &* 0x0100_0193 }
