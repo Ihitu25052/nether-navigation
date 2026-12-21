@@ -87,6 +87,10 @@ import UIKit
     private var lastGuideAt = Date.distantPast
     /// The instruction line last sent to the watch (shown in the app too).
     @Published private(set) var guideShown = ""
+    /// Google source: the route ahead as sent to the watch (Google's line matched to the map), for the phone's map.
+    @Published private(set) var shownRoute: [CLLocationCoordinate2D] = []
+    /// Google source: the banner shows metres (it has none on "về phía ...").
+    @Published private(set) var distKnown = true
     /// 1.0 vector map: the trip frame, the tiles and what the watch holds.
     private var vector = Vector.Session()
     private var lastPose = Date.distantPast
@@ -205,13 +209,17 @@ import UIKit
             let pick = Vector.chooseRoute(osm: screenGuidance.routeAhead.map { w.xy($0.lat, $0.lon) },
                                           google: screenGuidance.googleRouteAhead.map { w.xy($0.lat, $0.lon) })
             routeFromGoogle = pick.google
-            msgs += vectorMessages(at: loc, route: pick.google ? screenGuidance.googleRouteAhead : screenGuidance.routeAhead,
+            let route = pick.google ? screenGuidance.googleRouteAhead : screenGuidance.routeAhead
+            shownRoute = route.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+            msgs += vectorMessages(at: loc, route: route,
                                    scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
         }
+        if !usesVector, !shownRoute.isEmpty { shownRoute = [] }
         msgs += guideMessages(instruction: screenGuidance.instruction, road: screenGuidance.road,
                               kind: screenGuidance.kind, exit: screenGuidance.exitNo)
         kind = screenGuidance.kind
         distM = screenGuidance.dist ?? 0
+        distKnown = screenGuidance.dist != nil
         road = screenGuidance.road
         thenKind = screenGuidance.thenKind
         remainM = screenGuidance.footer.remain ?? remainM
@@ -287,6 +295,7 @@ import UIKit
 
     func stop() {
         running = false
+        shownRoute = []
         if usesGoogleScreen { screenPaused = true }
         let layer = screenGuidance.layer // keep the downloaded roads
         screenGuidance = ScreenGuidance()
