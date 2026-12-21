@@ -63,6 +63,28 @@ class Screenshots(unittest.TestCase):
         raw = g.map_metres(s, im.size[0], align=False)
         self.assertGreater(raw[-1][0], 0)  # the route goes off to the right
 
+    def test_zoom_from_the_map(self):
+        """IMG_5762 (standing, no metres on the banner) on the OpenFreeMap tile around it: Google's zoom is found
+        from the roads (0.37 m a pixel at 1170 px; the old guess, 1.0, drew the route 3x too long)."""
+        import math
+        from PIL import Image
+        import mvt
+        import vector as V
+        name, tile = "IMG_5762_ru_night_standing_alt_routes.png", "ofm_14_9905_5113.pbf"
+        if not (SAMPLES / name).exists() or not (SAMPLES / tile).exists():
+            self.skipTest(name)
+        lat0, lon0 = 55.857009, 37.654014   # the crossing the rider stood at (Кольская / Радужная)
+        k = math.cos(math.radians(lat0)) * math.pi / 180 * 6371008.8
+        roads = [[((lo - lon0) * k, (la - lat0) * math.pi / 180 * 6371008.8) for la, lo in ln]
+                 for _, ln in mvt.decode_roads((SAMPLES / tile).read_bytes(), 14, 9905, 5113)]
+        im = Image.open(SAMPLES / name)
+        s = g.read(im)
+        got = V.fit_scale(lambda m: g.map_metres(s, im.size[0], m_per_px=m, align=False), roads)
+        self.assertIsNotNone(got)
+        self.assertLess(abs(got - 0.37), 0.08)
+        raw = g.map_metres(s, im.size[0], m_per_px=got, align=False)
+        self.assertGreater(raw[-1][0], 3 * abs(raw[-1][1]))   # Google's active route: off to the east
+
     def test_reads_roads_around_the_route(self):
         from PIL import Image
         for name in EXPECT:

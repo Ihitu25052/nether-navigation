@@ -61,9 +61,13 @@ def _kind(token: str) -> str | None:
     return None
 
 
+# "ул." as OCR misreads it before a Russian name ("у.", "yл.", "yn." with Latin letters)
+_UL_FIX = re.compile(r"(?<!\w)[yуYУ][лnЛN]?\.(?=\s+[\u0400-\u04FF])")
+
+
 def street(text: str) -> str:
     """Every run of Russian words: its street kind moved in front in Vietnamese, the rest in Latin letters."""
-    words = text.split()
+    words = _UL_FIX.sub("ул.", text).split()
     out: list[str] = []
     i = 0
     while i < len(words):

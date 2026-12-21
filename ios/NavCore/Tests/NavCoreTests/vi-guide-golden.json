@@ -1,12 +1,36 @@
 {
  "cases": [
   {
+   "instruction": "về phía у. Кольская",
+   "road": "",
+   "kind": 0,
+   "exit": 0,
+   "text": "Đi thẳng về phía phố Kolskaya",
+   "msg": "10000000c49069207468e1bab36e672076e1bb81207068c3ad61207068e1bb91204b6f6c736b617961"
+  },
+  {
+   "instruction": "về phía yn. Кольская",
+   "road": "",
+   "kind": 0,
+   "exit": 0,
+   "text": "Đi thẳng về phía phố Kolskaya",
+   "msg": "10010000c49069207468e1bab36e672076e1bb81207068c3ad61207068e1bb91204b6f6c736b617961"
+  },
+  {
+   "instruction": "về phía уn. Кольская",
+   "road": "",
+   "kind": 0,
+   "exit": 0,
+   "text": "Đi thẳng về phía phố Kolskaya",
+   "msg": "10020000c49069207468e1bab36e672076e1bb81207068c3ad61207068e1bb91204b6f6c736b617961"
+  },
+  {
    "instruction": "về phía ул. Кольская",
    "road": "ул. Кольская",
    "kind": 0,
    "exit": 0,
    "text": "Đi thẳng về phía phố Kolskaya",
-   "msg": "10000000c49069207468e1bab36e672076e1bb81207068c3ad61207068e1bb91204b6f6c736b617961"
+   "msg": "10030000c49069207468e1bab36e672076e1bb81207068c3ad61207068e1bb91204b6f6c736b617961"
   },
   {
    "instruction": "ул. Кольская",
@@ -14,7 +38,7 @@
    "kind": 2,
    "exit": 0,
    "text": "Rẽ phải vào phố Kolskaya",
-   "msg": "1001000052e1babd207068e1baa3692076c3a06f207068e1bb91204b6f6c736b617961"
+   "msg": "1004000052e1babd207068e1baa3692076c3a06f207068e1bb91204b6f6c736b617961"
   },
   {
    "instruction": "Кольская ул.",
@@ -22,7 +46,7 @@
    "kind": 1,
    "exit": 0,
    "text": "Rẽ trái vào phố Kolskaya",
-   "msg": "1002000052e1babd207472c3a1692076c3a06f207068e1bb91204b6f6c736b617961"
+   "msg": "1005000052e1babd207472c3a1692076c3a06f207068e1bb91204b6f6c736b617961"
   },
   {
    "instruction": "Rẽ phải vào Lê Văn Lương",
@@ -30,7 +54,7 @@
    "kind": 2,
    "exit": 0,
    "text": "Rẽ phải vào Lê Văn Lương",
-   "msg": "1003000052e1babd207068e1baa3692076c3a06f204cc3aa2056c4836e204cc6b0c6a16e67"
+   "msg": "1006000052e1babd207068e1baa3692076c3a06f204cc3aa2056c4836e204cc6b0c6a16e67"
   },
   {
    "instruction": "",
@@ -38,7 +62,7 @@
    "kind": 8,
    "exit": 2,
    "text": "Vào vòng xuyến, lối ra thứ 2",
-   "msg": "1004000056c3a06f2076c3b26e6720787579e1babf6e2c206ce1bb9169207261207468e1bba92032"
+   "msg": "1007000056c3a06f2076c3b26e6720787579e1babf6e2c206ce1bb9169207261207468e1bba92032"
   },
   {
    "instruction": "Проспект Мира",
@@ -46,7 +70,7 @@
    "kind": 4,
    "exit": 0,
    "text": "Giữ bên phải vào đại lộ Mira",
-   "msg": "100500004769e1bbaf2062c3aa6e207068e1baa3692076c3a06f20c491e1baa169206ce1bb99204d697261"
+   "msg": "100800004769e1bbaf2062c3aa6e207068e1baa3692076c3a06f20c491e1baa169206ce1bb99204d697261"
   },
   {
    "instruction": "Мира",
@@ -54,7 +78,7 @@
    "kind": 11,
    "exit": 0,
    "text": "Chếch phải vào Mira",
-   "msg": "100600004368e1babf6368207068e1baa3692076c3a06f204d697261"
+   "msg": "100900004368e1babf6368207068e1baa3692076c3a06f204d697261"
   },
   {
    "instruction": "",
@@ -62,7 +86,7 @@
    "kind": 12,
    "exit": 0,
    "text": "Nhập làn",
-   "msg": "100700004e68e1baad70206cc3a06e"
+   "msg": "100a00004e68e1baad70206cc3a06e"
   },
   {
    "instruction": "",
@@ -70,7 +94,7 @@
    "kind": 17,
    "exit": 0,
    "text": "Điểm đến bên phải",
-   "msg": "10080000c49069e1bb836d20c491e1babf6e2062c3aa6e207068e1baa369"
+   "msg": "100b0000c49069e1bb836d20c491e1babf6e2062c3aa6e207068e1baa369"
   },
   {
    "instruction": "Ярославское ш., МКАД",
@@ -78,7 +102,7 @@
    "kind": 3,
    "exit": 0,
    "text": "Giữ bên trái vào xa lộ Yaroslavskoe, MKAD",
-   "msg": "100900004769e1bbaf2062c3aa6e207472c3a1692076c3a06f207861206ce1bb99205961726f736c6176736b6f652c204d4b4144"
+   "msg": "100c00004769e1bbaf2062c3aa6e207472c3a1692076c3a06f207861206ce1bb99205961726f736c6176736b6f652c204d4b4144"
   },
   {
    "instruction": "",
@@ -86,7 +110,7 @@
    "kind": 9,
    "exit": 0,
    "text": "Đến nơi",
-   "msg": "100a0000c490e1babf6e206ec6a169"
+   "msg": "100d0000c490e1babf6e206ec6a169"
   },
   {
    "instruction": "Đến Hồ Gươm",
@@ -94,7 +118,7 @@
    "kind": 9,
    "exit": 0,
    "text": "Đến Hồ Gươm",
-   "msg": "100b0000c490e1babf6e2048e1bb932047c6b0c6a16d"
+   "msg": "100e0000c490e1babf6e2048e1bb932047c6b0c6a16d"
   },
   {
    "instruction": "Большой Купавенский пр.",
@@ -102,7 +126,7 @@
    "kind": 2,
    "exit": 0,
    "text": "Rẽ phải vào đường nhánh Bolshoy Kupavenskiy",
-   "msg": "100c000052e1babd207068e1baa3692076c3a06f20c491c6b0e1bb9d6e67206e68c3a16e6820426f6c73686f79204b75706176656e736b6979"
+   "msg": "100f000052e1babd207068e1baa3692076c3a06f20c491c6b0e1bb9d6e67206e68c3a16e6820426f6c73686f79204b75706176656e736b6979"
   },
   {
    "instruction": "Щёлковское шоссе",
@@ -110,7 +134,7 @@
    "kind": 5,
    "exit": 0,
    "text": "Rẽ gấp trái vào xa lộ Shchyolkovskoe",
-   "msg": "100d000052e1babd2067e1baa570207472c3a1692076c3a06f207861206ce1bb992053686368796f6c6b6f76736b6f65"
+   "msg": "1010000052e1babd2067e1baa570207472c3a1692076c3a06f207861206ce1bb992053686368796f6c6b6f76736b6f65"
   },
   {
    "instruction": "Turn left onto Main St",
@@ -118,7 +142,7 @@
    "kind": 1,
    "exit": 0,
    "text": "Rẽ trái vào Main St",
-   "msg": "100e000052e1babd207472c3a1692076c3a06f204d61696e205374"
+   "msg": "1011000052e1babd207472c3a1692076c3a06f204d61696e205374"
   },
   {
    "instruction": "Keep right toward Ленинградское шоссе",
@@ -126,7 +150,7 @@
    "kind": 4,
    "exit": 0,
    "text": "Giữ bên phải về phía xa lộ Leningradskoe",
-   "msg": "100f00004769e1bbaf2062c3aa6e207068e1baa3692076e1bb81207068c3ad61207861206ce1bb99204c656e696e67726164736b6f65"
+   "msg": "101200004769e1bbaf2062c3aa6e207068e1baa3692076e1bb81207068c3ad61207861206ce1bb99204c656e696e67726164736b6f65"
   },
   {
    "instruction": "Make a U-turn",
@@ -134,7 +158,7 @@
    "kind": 7,
    "exit": 0,
    "text": "Quay đầu",
-   "msg": "101000005175617920c491e1baa775"
+   "msg": "101300005175617920c491e1baa775"
   },
   {
    "instruction": "Arrive at Home",
@@ -142,7 +166,7 @@
    "kind": 9,
    "exit": 0,
    "text": "Đến nơi: Home",
-   "msg": "10110000c490e1babf6e206ec6a1693a20486f6d65"
+   "msg": "10140000c490e1babf6e206ec6a1693a20486f6d65"
   },
   {
    "instruction": "Nguyễn Trãi",
@@ -150,7 +174,7 @@
    "kind": 0,
    "exit": 0,
    "text": "Đi thẳng theo Nguyễn Trãi",
-   "msg": "10120000c49069207468e1bab36e67207468656f204e677579e1bb856e205472c3a369"
+   "msg": "10150000c49069207468e1bab36e67207468656f204e677579e1bb856e205472c3a369"
   },
   {
    "instruction": "",
@@ -158,7 +182,7 @@
    "kind": 7,
    "exit": 0,
    "text": "Quay đầu vào Đường Láng",
-   "msg": "101300005175617920c491e1baa7752076c3a06f20c490c6b0e1bb9d6e67204cc3a16e67"
+   "msg": "101600005175617920c491e1baa7752076c3a06f20c490c6b0e1bb9d6e67204cc3a16e67"
   },
   {
    "instruction": "Tại vòng xuyến, đi theo lối ra thứ 3",
@@ -166,7 +190,7 @@
    "kind": 8,
    "exit": 3,
    "text": "Tại vòng xuyến, đi theo lối ra thứ 3",
-   "msg": "1014000054e1baa1692076c3b26e6720787579e1babf6e2c20c49169207468656f206ce1bb9169207261207468e1bba92033"
+   "msg": "1017000054e1baa1692076c3b26e6720787579e1babf6e2c20c49169207468656f206ce1bb9169207261207468e1bba92033"
   },
   {
    "instruction": "ул. Очень Длинное Название Улицы Которое Не Влезает Очень Длинное Название Улицы Которое Не Влезает Очень Длинное Название Улицы Которое Не Влезает ",
@@ -174,7 +198,7 @@
    "kind": 2,
    "exit": 0,
    "text": "Rẽ phải vào phố Ochen Dlinnoe Nazvanie Ulitsy Kotoroe Ne Vlezaet Ochen Dlinnoe Nazvanie Ulitsy Kotoroe Ne Vlezaet",
-   "msg": "1015000052e1babd207068e1baa3692076c3a06f207068e1bb91204f6368656e20446c696e6e6f65204e617a76616e696520556c69747379204b6f746f726f65204e6520566c657a616574204f6368656e20446c696e6e6f65204e617a76616e696520556c69747379204b6f746f726f65204e6520566c657a616574"
+   "msg": "1018000052e1babd207068e1baa3692076c3a06f207068e1bb91204f6368656e20446c696e6e6f65204e617a76616e696520556c69747379204b6f746f726f65204e6520566c657a616574204f6368656e20446c696e6e6f65204e617a76616e696520556c69747379204b6f746f726f65204e6520566c657a616574"
   }
  ],
  "merges": [

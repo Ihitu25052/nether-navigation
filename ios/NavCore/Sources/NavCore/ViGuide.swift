@@ -72,8 +72,13 @@ public enum ViGuide {
     }
 
     /// Every run of Russian words: its street kind moved in front in Vietnamese, the rest in Latin letters.
+    /// "ул." as OCR misreads it before a Russian name ("у.", "yл.", "yn." with Latin letters) (vi_guide._UL_FIX).
+    static let ulFix = try! NSRegularExpression(pattern: "(?<![\\w])[yуYУ][лnЛN]?\\.(?=\\s+[\\u0400-\\u04FF])")
+
     public static func street(_ text: String) -> String {
-        let ws = words(text)
+        let fixed = ulFix.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                                   withTemplate: "ул.")
+        let ws = words(fixed)
         var out: [String] = []
         var i = 0
         while i < ws.count {

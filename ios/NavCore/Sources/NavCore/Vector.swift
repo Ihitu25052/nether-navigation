@@ -87,9 +87,14 @@ public enum Vector {
     }
 
     /// Vector map auto zoom (metres across 200 px): close in at the turn, where crossings are dense.
-    public static func autoScale(dist: Int?) -> Int {
-        guard let d = dist else { return 500 }
-        return d < 50 ? 60 : d < 100 ? 100 : d < 150 ? 200 : d < 250 ? 300 : 500
+    public static let fastKmh = 60.0
+
+    /// Master (2026-12-21): 300 m at most, 500 m only above 60 km/h (twin of vector.auto_scale).
+    public static func autoScale(dist: Int?, speedKmh: Double? = nil) -> Int {
+        if let v = speedKmh, v > fastKmh, dist == nil || dist! >= 150 { return 500 }
+        guard let d = dist else { return 300 }
+        // Master (2026-12-21): 300 m at most, 60 m at the turn
+        return d < 50 ? 60 : d < 100 ? 100 : d < 150 ? 200 : 300
     }
 
     public static let routeMatchM = 12.0
@@ -222,13 +227,73 @@ public enum Vector {
         return (out, Double(on.count) / Double(pts.count))
     }
 
+    /// Metres per screen pixel (at 1170 px) tried by fitScale: 0.15 x 1.2^i (vector.SCALE_STEPS).
+    public static let scaleSteps: [Double] = (0..<13).map { (0.15 * pow(1.2, Double($0)) * 10000).rounded() / 10000 }
+    public static let scaleMinShare = 0.7, scaleMinM = 60.0
+
+    static func length(_ line: [P]) -> Double {
+        zip(line, line.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+    }
+
+    /// Google's zoom read off the map itself (OSM as the anchor; vector.fit_scale): lineAt(k) is Google's route in
+    /// metres at k metres a pixel; the middle of the k that lay it best on the map roads, or nil (none lays it well,
+    /// or every k does).
+    public static func fitScale(lineAt: (Double) -> [P], roads: [[P]], steps: [Double] = scaleSteps) -> Double? {
+        var shares: [Double] = []
+        for k in steps {
+            let line = lineAt(k)
+            if line.count < 2 || length(line) < scaleMinM { shares.append(0); continue }
+            shares.append(fuseRoute(google: line, roads: roads).share)
+        }
+        let best = shares.max() ?? 0
+        if best < scaleMinShare { return nil }
+        let good = zip(steps, shares).filter { $0.1 >= best - 0.05 }.map(\.0)
+        if good.count == steps.count { return nil }
+        return good[good.count / 2]
+    }
+
+    public static let turnMinDeg = 50.0
+
+    /// The side of the route's first turn: +1 right, -1 left, 0 none (twin of vector.first_turn).
+    public static func firstTurn(_ line: [P], step: Double = 10) -> Int {
+        let pts = resample(line, step: step)
+        guard pts.count >= 5 else { return 0 }
+        for i in 2..<(pts.count - 2) {
+            let a = pts[i - 2], b = pts[i], c = pts[i + 2]
+            let u = (x: b.x - a.x, y: b.y - a.y), v = (x: c.x - b.x, y: c.y - b.y)
+            if hypot(u.x, u.y) < 1 || hypot(v.x, v.y) < 1 { continue }
+            let ang = atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y) * 180 / .pi
+            if abs(ang) >= turnMinDeg { return ang < 0 ? 1 : -1 }
+        }
+        return 0
+    }
+
+    /// The side Google says the next turn goes: the banner's turn, or the "Sau đó" chip's while the banner says
+    /// straight on (Master, 2026-12-21). +1 right, -1 left, 0 unknown.
+    public static func turnSide(banner: ManeuverKind, then: ManeuverKind?) -> Int {
+        func side(_ k: ManeuverKind?) -> Int {
+            switch k {
+            case .right?, .sharpRight?: return 1
+            case .left?, .sharpLeft?: return -1
+            default: return 0
+            }
+        }
+        if banner == .straight { return side(then) }
+        return side(banner)
+    }
+
     /// The route to draw (trip-frame metres) and whether it is Google's: the OSM route ahead follows the roads
     /// exactly, but where Google leads along a road OSM lacks (or the OSM guess went another way), Google's own line,
-    /// read off the screen, is drawn instead (Master, 2026-12-21). Twin of vector.choose_route.
+    /// read off the screen, is drawn instead (Master, 2026-12-21). A route turning against Google's banner/chip side
+    /// (turn) loses to the other one when that one agrees. Twin of vector.choose_route.
     public static func chooseRoute(osm: [P], google: [P], matchM: Double = routeMatchM,
-                                   checkM: Double = routeCheckM) -> (route: [P], google: Bool) {
+                                   checkM: Double = routeCheckM, turn: Int = 0) -> (route: [P], google: Bool) {
         if google.count < 2 { return (osm, false) }
         if osm.count < 2 { return (google, true) }
+        if turn != 0 {
+            let osmOk = firstTurn(osm) == turn, googleOk = firstTurn(google) == turn
+            if osmOk != googleOk { return googleOk ? (google, true) : (osm, false) }
+        }
         let d = samples(google, step: 10, upto: checkM).map { p in
             (1..<osm.count).map { segDist(p, osm[$0 - 1], osm[$0]) }.min()!
         }

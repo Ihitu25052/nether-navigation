@@ -111,7 +111,24 @@ final class VectorTests: XCTestCase {
 
     func testAutoScale() {
         XCTAssertEqual([nil, 10, 49, 50, 99, 100, 149, 200, 260].map { Vector.autoScale(dist: $0) },
-                       [500, 60, 60, 100, 100, 200, 200, 300, 500])
+                       [300, 60, 60, 100, 100, 200, 200, 300, 300])
+        XCTAssertEqual([nil, 49, 149, 150, 400].map { Vector.autoScale(dist: $0, speedKmh: 70) }, [500, 60, 200, 500, 500])
+        XCTAssertEqual(Vector.autoScale(dist: nil, speedKmh: 60), 300)
+    }
+
+    func testRouteAgreesWithTheChip() {
+        let osm: [Vector.P] = [(0, 0), (0, 200)]
+        let google: [Vector.P] = [(0, 0), (0, 40), (150, 45)]
+        XCTAssertEqual(Vector.firstTurn(google), 1)
+        XCTAssertEqual(Vector.firstTurn([(0, 0), (0, 40), (-150, 45)]), -1)
+        XCTAssertEqual(Vector.firstTurn(osm), 0)
+        XCTAssertTrue(Vector.chooseRoute(osm: osm, google: google, turn: 1).google)
+        let r = Vector.chooseRoute(osm: google, google: osm, turn: 1)
+        XCTAssertFalse(r.google)
+        XCTAssertEqual(r.route.count, 3)
+        XCTAssertEqual(Vector.turnSide(banner: .straight, then: .right), 1)
+        XCTAssertEqual(Vector.turnSide(banner: .left, then: .right), -1)
+        XCTAssertEqual(Vector.turnSide(banner: .straight, then: nil), 0)
     }
 
     func testCleanTraced() {

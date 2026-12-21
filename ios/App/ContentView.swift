@@ -226,10 +226,9 @@ struct SettingsView: View {
                             Text("Rất gần (100 m)").tag(100)
                             Text("Gần (300 m)").tag(300)
                             Text("Vừa (500 m)").tag(500)
-                            Text("Xa (800 m)").tag(800)
                         }
                         if model.mapScale == 0 {
-                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (tối đa 500 m), càng gần càng phóng to (tới 120 m; bản đồ vector tới 60 m khi còn dưới 50 m).")
+                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (300 m; 500 m khi chạy trên 60 km/h), càng gần càng phóng to (tới 60 m khi còn dưới 50 m).")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Toggle("Google Maps đang để hướng Bắc", isOn: $model.googleNorthUp)

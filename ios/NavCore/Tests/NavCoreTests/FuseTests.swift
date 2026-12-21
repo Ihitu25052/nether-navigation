@@ -62,4 +62,15 @@ final class FuseTests: XCTestCase {
             XCTAssertEqual(got.share, c["share"] as! Double, accuracy: 1e-6)
         }
     }
+
+    func testScale() {
+        let c = Self.golden["scale"] as! [String: Any]
+        let px = Self.pts(c["px"]!)
+        let roads = (c["roads"] as! [Any]).map { Self.pts($0) }
+        XCTAssertEqual(Vector.scaleSteps, c["steps"] as! [Double])
+        let k = Vector.fitScale(lineAt: { k in px.map { (x: $0.x * k, y: $0.y * k) } }, roads: roads)
+        XCTAssertEqual(k, c["k"] as? Double)
+        XCTAssertNil(Vector.fitScale(lineAt: { k in [(x: 0, y: 0), (x: 0, y: 30 * k)] }, roads: roads))
+        XCTAssertNil(c["short_k"] as? Double)
+    }
 }

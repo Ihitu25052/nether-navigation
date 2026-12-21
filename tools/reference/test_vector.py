@@ -147,7 +147,21 @@ class Messages(unittest.TestCase):
 
     def test_auto_scale(self):
         self.assertEqual([v.auto_scale(d) for d in (None, 10, 49, 50, 99, 100, 149, 200, 260)],
-                         [500, 60, 60, 100, 100, 200, 200, 300, 500])
+                         [300, 60, 60, 100, 100, 200, 200, 300, 300])
+        # Master: 500 m only above 60 km/h, and never close to the turn
+        self.assertEqual([v.auto_scale(d, 70) for d in (None, 49, 149, 150, 400)], [500, 60, 200, 500, 500])
+        self.assertEqual(v.auto_scale(None, 60), 300)
+
+    def test_route_agrees_with_the_chip(self):
+        # "về phía X, Sau đó rẽ phải": an OSM guess straight on loses to Google's line turning right
+        osm = [(0, 0), (0, 200)]
+        google = [(0, 0), (0, 40), (150, 45)]
+        self.assertEqual(v.first_turn(google), 1)
+        self.assertEqual(v.first_turn([(0, 0), (0, 40), (-150, 45)]), -1)
+        self.assertEqual(v.first_turn(osm), 0)
+        self.assertEqual(v.choose_route(osm, google, turn=1), (google, True))
+        # Google's line read wrong (straight on) while OSM turns right as the chip says: OSM
+        self.assertEqual(v.choose_route(google, osm, turn=1), (google, False))
 
     def test_choose_route(self):
         osm = [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0)]

@@ -78,11 +78,18 @@ def clean_traced(ways: list[list[tuple[float, float]]], min_m: float = TRACED_MI
     return out
 
 
-def auto_scale(dist: int | None) -> int:
-    """Vector map auto zoom (metres across 200 px): close in at the turn, where crossings are dense."""
-    if dist is None:
+FAST_KMH = 60.0            # above this the auto zoom may open out to 500 m
+
+
+def auto_scale(dist: int | None, speed_kmh: float | None = None) -> int:
+    """Vector map auto zoom (metres across 200 px): close in at the turn, where crossings are dense.
+    Master (2026-12-21): 300 m at most, 500 m only above 60 km/h."""
+    if speed_kmh is not None and speed_kmh > FAST_KMH and (dist is None or dist >= 150):
         return 500
-    return 60 if dist < 50 else 100 if dist < 100 else 200 if dist < 150 else 300 if dist < 250 else 500
+    if dist is None:
+        return 300
+    # Master (2026-12-21): 300 m at most, 60 m at the turn
+    return 60 if dist < 50 else 100 if dist < 100 else 200 if dist < 150 else 300
 
 
 ROUTE_MATCH_M = 12.0       # Google's route (read off the screen) this close to the OSM route: draw the OSM one
@@ -112,14 +119,42 @@ def _samples(line, step: float, upto: float):
     return out
 
 
-def choose_route(osm_route, google_route, match_m: float = ROUTE_MATCH_M, check_m: float = ROUTE_CHECK_M):
+TURN_MIN_DEG = 50.0        # a bend of the route this sharp is a turn
+
+
+def first_turn(line, step: float = 10.0) -> int:
+    """The side of the route's first turn: +1 right, -1 left, 0 none (metres, y ahead/north, x right/east)."""
+    pts = _resample(line, step)
+    for i in range(2, len(pts) - 2):
+        a, b, c = pts[i - 2], pts[i], pts[i + 2]
+        u = (b[0] - a[0], b[1] - a[1])
+        v = (c[0] - b[0], c[1] - b[1])
+        if math.hypot(*u) < 1 or math.hypot(*v) < 1:
+            continue
+        ang = math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+        if abs(ang) >= TURN_MIN_DEG:
+            return 1 if ang < 0 else -1
+    return 0
+
+
+def choose_route(osm_route, google_route, match_m: float = ROUTE_MATCH_M, check_m: float = ROUTE_CHECK_M,
+                 turn: int = 0):
     """The route to draw (trip-frame metres) and whether it is Google's: the OSM route ahead follows the roads
     exactly, but where Google leads along a road OSM lacks (or the OSM guess went another way), Google's own line,
-    read off the screen, is drawn instead (Master, 2026-12-21)."""
+    read off the screen, is drawn instead (Master, 2026-12-21).
+
+    turn: the side Google says the next turn goes (+1 right, -1 left; the banner's arrow, or the "Sau đó" chip
+    while the banner says straight on), 0 unknown. A route turning the other way, or not at all, contradicts
+    Google (Master, 2026-12-21: "Sau đó rẽ phải" means the route turns right somewhere): the other one is drawn when
+    it agrees."""
     if len(google_route) < 2:
         return osm_route, False
     if len(osm_route) < 2:
         return google_route, True
+    if turn:
+        osm_ok, google_ok = first_turn(osm_route) == turn, first_turn(google_route) == turn
+        if osm_ok != google_ok:
+            return (google_route, True) if google_ok else (osm_route, False)
     d = [min(_seg_dist(p, a, b) for a, b in zip(osm_route, osm_route[1:]))
          for p in _samples(google_route, 10.0, check_m)]
     if max(d) > 2 * match_m or sum(d) / len(d) > match_m:
@@ -229,6 +264,34 @@ def fuse_route(google, roads, snap_m: float = FUSE_SNAP_M, head_tol: float = FUS
         if not out or q != out[-1]:
             out.append(q)
     return out, len(on) / len(pts)
+
+
+SCALE_STEPS = tuple(round(0.15 * 1.2 ** i, 4) for i in range(13))   # Google's metres a pixel tried
+SCALE_MIN_SHARE = 0.7      # the best zoom must lay this much of Google's line on map roads
+SCALE_MIN_M = 60.0         # Google's line must be this long to tell
+
+
+def _length(line) -> float:
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:]))
+
+
+def fit_scale(line_at, roads, steps=SCALE_STEPS):
+    """Google's zoom read off the map itself (OSM as the anchor): line_at(k) is Google's route in metres at k metres
+    a pixel; the middle of the k that lay it best on the map roads, or None (none lays it well, or every k does)."""
+    shares = []
+    for k in steps:
+        line = line_at(k)
+        if len(line) < 2 or _length(line) < SCALE_MIN_M:
+            shares.append(0.0)
+            continue
+        shares.append(fuse_route(line, roads)[1])
+    best = max(shares, default=0.0)
+    if best < SCALE_MIN_SHARE:
+        return None
+    good = [k for k, sh in zip(steps, shares) if sh >= best - 0.05]
+    if len(good) == len(steps):
+        return None
+    return good[len(good) // 2]
 
 
 def fnv8(data: bytes) -> int:

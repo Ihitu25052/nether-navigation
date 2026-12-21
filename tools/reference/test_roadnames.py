@@ -33,6 +33,17 @@ class Names(unittest.TestCase):
 
 
 class Fuse(unittest.TestCase):
+    def test_scale_from_the_map(self):
+        # a route that turns right after 120 m and left after 60 m more: only the right zoom lays it on the roads
+        roads = [[(0, -50), (0, 120), (0, 300)], [(-50, 120), (0, 120), (200, 120)], [(60, 120), (60, 300)],
+                 [(-50, 40), (200, 40)]]
+        px = [(0, 0), (0, 300), (150, 300), (150, 600)]   # pixels; the true zoom is 0.4 m a pixel
+        k = V.fit_scale(lambda k: [(x * k, y * k) for x, y in px], roads)
+        self.assertIsNotNone(k)
+        self.assertLess(abs(k - 0.4), 0.06)
+        self.assertIsNone(V.fit_scale(lambda k: [(0.0, 0.0), (0.0, 30 * k)], roads))   # too short to tell
+
+
     def test_onto_roads_and_alley_by_anchors(self):
         roads = [[(0, 0), (200, 0)], [(100, 0), (100, 200)]]
         out, share = V.fuse_route([(0, 5), (150, 5), (150, 80)], roads)

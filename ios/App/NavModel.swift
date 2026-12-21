@@ -114,6 +114,7 @@ import UIKit
 
     override init() {
         super.init()
+        if mapScale > 500 { mapScale = 500 } // 1.3.1: the watch map zooms 60–500 m (500 m only above 60 km/h in auto)
         lm.delegate = self
         lm.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         lm.activityType = .otherNavigation
@@ -207,12 +208,15 @@ import UIKit
             // OSM's route ahead follows the drawn roads; Google's own line when it leads where OSM has no road
             let w = vector.world
             let pick = Vector.chooseRoute(osm: screenGuidance.routeAhead.map { w.xy($0.lat, $0.lon) },
-                                          google: screenGuidance.googleRouteAhead.map { w.xy($0.lat, $0.lon) })
+                                          google: screenGuidance.googleRouteAhead.map { w.xy($0.lat, $0.lon) },
+                                          turn: Vector.turnSide(banner: screenGuidance.kind,
+                                                                then: screenGuidance.thenKind))
             routeFromGoogle = pick.google
             let route = pick.google ? screenGuidance.googleRouteAhead : screenGuidance.routeAhead
             shownRoute = route.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
             msgs += vectorMessages(at: loc, route: route,
-                                   scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist) : mapScale)
+                                   scale: mapScale == 0 ? Vector.autoScale(dist: screenGuidance.dist, speedKmh: max(0, loc.speed) * 3.6)
+                                                        : min(mapScale, 500))
         }
         if !usesVector, !shownRoute.isEmpty { shownRoute = [] }
         msgs += guideMessages(instruction: screenGuidance.instruction, road: screenGuidance.road,
@@ -486,7 +490,7 @@ import UIKit
         let loc = CLLocation(coordinate: CLLocationCoordinate2D(latitude: fix.lat, longitude: fix.lon), altitude: 0,
                              horizontalAccuracy: fix.accuracy, verticalAccuracy: -1, course: course,
                              speed: fix.speed ?? 0, timestamp: Date())
-        return vectorMessages(at: loc, route: route, scale: mapScale == 0 ? Vector.autoScale(dist: distM) : mapScale, course: course,
+        return vectorMessages(at: loc, route: route, scale: mapScale == 0 ? Vector.autoScale(dist: distM, speedKmh: (fix.speed ?? 0) * 3.6) : min(mapScale, 500), course: course,
                               speed: fix.speed)
     }
 

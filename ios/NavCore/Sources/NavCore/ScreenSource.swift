@@ -82,6 +82,7 @@ public struct ScreenGuidance: Sendable {
     var namedENU: (origin: (lat: Double, lon: Double), lines: [(names: [String], line: [RoadNames.P])])?
     /// Share of Google's route on map roads after fuseRoute (for the app's info line); nil without a fused route.
     public private(set) var fusedShare: Double?
+    var lastArrow: ManeuverKind?
     var junctionSent: (id: UInt8, angles: [Int], exit: Int)?
     var junctionId: UInt8 = 0
     /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
@@ -265,6 +266,28 @@ public struct ScreenGuidance: Sendable {
                              kind: kind, distM: Double(d), onStreet: RoadNames.onStreet(road, namedENU!.lines))
     }
 
+    /// Google's zoom from the map itself (Vector.fitScale): the scale at which Google's route lies on the downloaded
+    /// roads. Needed when the banner has no metres (standing, "về phía ..."): the old guess drew the route 3x too
+    /// long (2026-12-21 photos). With metres on the banner, only near that estimate.
+    mutating func fitScaleToMap(_ r: ScreenReading, width: Int) {
+        guard let rider, let origin = layer.fetchedAt, roadGraph() != nil, !roadLines.isEmpty, r.puck != nil,
+              r.route.count >= 3 else { return }
+        let me = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        let h = (movingCourse ?? rider.course) * .pi / 180
+        let steps = dist == nil ? Vector.scaleSteps
+            : Vector.scaleSteps.filter { $0 >= metresPerPx * 0.7 && $0 <= metresPerPx * 1.4 }
+        guard steps.count >= 2 else { return }
+        let k = Vector.fitScale(lineAt: { k in
+            GScreen.mapMetres(r, width: width, metresPerPx: k, angle: northUp ? 0 : -h)
+                .map { (x: me.x + Double($0.0), y: me.y + Double($0.1)) }
+        }, roads: roadLines, steps: steps)
+        if let k { metresPerPx = exp(0.5 * log(metresPerPx) + 0.5 * log(k)) }
+        scaleFromMap = k
+    }
+
+    /// The last zoom fitScaleToMap found (metres per pixel at 1170 px), nil when the map did not tell.
+    public private(set) var scaleFromMap: Double?
+
     /// Google's route (lat, lon) put onto the downloaded roads (Vector.fuseRoute): on a map road it follows that road,
     /// where the map has none it keeps its place to the anchors around it. As read when there are no roads.
     mutating func fusedRoute(_ line: [(lat: Double, lon: Double)]) -> [(lat: Double, lon: Double)] {
@@ -386,7 +409,13 @@ public struct ScreenGuidance: Sendable {
         n += 1
         var out: [Data] = []
         let reading = rep.reading
-        let text = ScreenText.banner(rep.bannerLines)
+        var text = ScreenText.banner(rep.bannerLines)
+        // a frame where OCR read nothing on the banner (but the same arrow): keep what the last frame read, so the
+        // watch's line and the step do not flap between "Đi thẳng" and the full instruction
+        if text.instruction.isEmpty, text.dist == nil, n > 1, reading.arrow == lastArrow {
+            text = BannerText(dist: nil, road: road, instruction: instruction)
+        }
+        lastArrow = reading.arrow
         footer = ScreenText.footer(rep.footerLines)
         // the banner's words name the maneuver finer than the arrow icon does (slight, sharp, roundabout exit ...)
         let (named, exitNo) = ViGuide.bannerKind(text.instruction, arrow: reading.arrow)
@@ -430,6 +459,7 @@ public struct ScreenGuidance: Sendable {
                 // the watch draws the map: only where the route goes on the downloaded roads (NavModel sends it)
                 junction = findJunction()
                 routeAhead = aheadRoute()
+                if n % 3 == 1 { fitScaleToMap(reading, width: rep.width) }
                 googleRouteAhead = fusedRoute(screenRoute(reading, width: rep.width))
             } else {
             if v04 && junctions {

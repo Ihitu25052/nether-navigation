@@ -45,16 +45,29 @@ def fuse_cases():
     return {"roads": [[list(p) for p in ln] for ln in roads], "cases": out}
 
 
+SCALE_PX = [(0, 0), (0, 60), (0, 130), (90, 130), (200, 135)]   # Google's route in pixels (x right, y ahead)
+SCALE_ROADS = [[(-100, 0), (0, 0), (0, 52), (0, 200)], [(-100, 52), (0, 52), (300, 52)], [(0, 113), (300, 113)],
+               [(30, -50), (30, 200)]]
+
+
+def scale_case():
+    at = lambda k: [(x * k, y * k) for x, y in SCALE_PX]  # noqa: E731
+    return {"px": [list(p) for p in SCALE_PX], "roads": [[list(p) for p in ln] for ln in SCALE_ROADS],
+            "steps": list(V.SCALE_STEPS), "k": V.fit_scale(at, SCALE_ROADS),
+            "short_k": V.fit_scale(lambda k: [(0.0, 0.0), (0.0, 30 * k)], SCALE_ROADS)}
+
+
 def main():
     js = {"pairs": [[a, b, R.same(a, b)] for a, b in PAIRS],
           "core": {a: sorted(R.core(a)) for a, _ in PAIRS},
-          "junction": junction_cases(), "fuse": fuse_cases()}
+          "junction": junction_cases(), "fuse": fuse_cases(), "scale": scale_case()}
     OUT.write_text(json.dumps(js, ensure_ascii=False, indent=1) + "\n")
     print(OUT)
     for a, b, s in js["pairs"]:
         print(s, a, "|", b)
     for c in js["junction"]["cases"]:
         print(c)
+    print("scale", js["scale"]["k"], js["scale"]["short_k"])
     for c in js["fuse"]["cases"]:
         print(c["share"], c["out"][:4], "...", c["out"][-2:])
 
