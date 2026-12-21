@@ -22,13 +22,13 @@ class Mvt(unittest.TestCase):
         self.assertEqual(sorted(c for c, _ in roads), [0, 1, 1, 2, 2])   # no footway, nothing outside the tile
 
     def test_tiles_around(self):
-        t = mvt.tiles_around(55.8560, 37.6555)
-        x, y = mvt.tile_xy(55.8560, 37.6555)
+        t = mvt.tiles_around(21.0285, 105.8542)
+        x, y = mvt.tile_xy(21.0285, 105.8542)
         self.assertEqual(t[0], (int(x), int(y)))
         self.assertTrue(4 <= len(t) <= 9)
         lat, lon = mvt.latlon(14, int(x), int(y), 4096, (x % 1) * 4096, (y % 1) * 4096)
-        self.assertAlmostEqual(lat, 55.8560, places=6)
-        self.assertAlmostEqual(lon, 37.6555, places=6)
+        self.assertAlmostEqual(lat, 21.0285, places=6)
+        self.assertAlmostEqual(lon, 105.8542, places=6)
 
     def test_url(self):
         self.assertEqual(mvt.tile_url("https://t/p/v1/{z}/{x}/{y}.pbf", 14, 1, 2), "https://t/p/v1/14/1/2.pbf")

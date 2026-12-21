@@ -116,7 +116,7 @@ final class VectorTests: XCTestCase {
 
     func testCleanTraced() {
         typealias LL = (lat: Double, lon: Double)
-        let lat0 = 55.85, lon0 = 37.65
+        let lat0 = 21.03, lon0 = 105.85
         let m: Double = 1 / 111195.0
         let k: Double = m / cos(lat0 * Double.pi / 180)
         var zig: [LL] = []

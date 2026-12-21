@@ -134,7 +134,7 @@ class Messages(unittest.TestCase):
         self.assertEqual(nc.parse_tiles_held(b), (2, [(-1, 3, 17), (0, 0, 0)]))
 
     def test_clean_traced(self):
-        lat0, lon0 = 55.85, 37.65
+        lat0, lon0 = 21.03, 105.85
         m = 1 / 111195.0
         k = m / math.cos(math.radians(lat0))
         zig = [(lat0 + (2 if i % 2 else -2) * m, lon0 + 10 * i * k) for i in range(11)]  # 100 m, +-2 m wobble

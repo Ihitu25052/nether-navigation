@@ -43,10 +43,10 @@ final class MvtTests: XCTestCase {
 
     func testAround() {
         let want = (Self.golden["around"] as! [[Int]])
-        let got = Mvt.tilesAround(lat: 55.8560, lon: 37.6555)
+        let got = Mvt.tilesAround(lat: 21.0285, lon: 105.8542)
         XCTAssertEqual(got.map { [$0.x, $0.y] }, want)
         let xy = Self.golden["xy"] as! [Double]
-        let c = Mvt.tileXY(lat: 55.8560, lon: 37.6555)
+        let c = Mvt.tileXY(lat: 21.0285, lon: 105.8542)
         XCTAssertEqual(c.x, xy[0], accuracy: 1e-9)
         XCTAssertEqual(c.y, xy[1], accuracy: 1e-9)
         XCTAssertEqual(Mvt.tileURL("https://t/p/v1/{z}/{x}/{y}.pbf", z: 14, x: 1, y: 2), "https://t/p/v1/14/1/2.pbf")

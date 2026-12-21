@@ -1,4 +1,4 @@
-"""A made-up OpenMapTiles tile (z14, Moscow) and the roads mvt.py reads from it, for the Swift twin (Mvt.swift).
+"""A made-up OpenMapTiles tile (z14, Hanoi) and the roads mvt.py reads from it, for the Swift twin (Mvt.swift).
 
 The tile's bytes are kept in the JSON, so CI needs no protobuf library; with mapbox_vector_tile installed this script
 also checks mvt.py's decoding against that library.
@@ -8,7 +8,7 @@ import pathlib
 
 import mvt
 
-Z, TX, TY = 14, 9906, 5113
+Z, TX, TY = 14, 13009, 7212
 OUT = pathlib.Path(__file__).resolve().parents[2] / "ios/NavCore/Tests/NavCoreTests/mvt-golden.json"
 
 
@@ -51,8 +51,8 @@ def main():
         pass
     js = {"z": Z, "x": TX, "y": TY, "tile": data.hex(), "tile_gz": gz.hex(),
           "roads": [[c, [[round(a, 9), round(b, 9)] for a, b in pts]] for c, pts in roads],
-          "around": [list(k) for k in mvt.tiles_around(55.8560, 37.6555)],
-          "xy": list(mvt.tile_xy(55.8560, 37.6555))}
+          "around": [list(k) for k in mvt.tiles_around(21.0285, 105.8542)],
+          "xy": list(mvt.tile_xy(21.0285, 105.8542))}
     OUT.write_text(json.dumps(js, indent=1) + "\n")
     print(OUT, len(data), "bytes,", len(roads), "roads")
     for c, p in roads:
