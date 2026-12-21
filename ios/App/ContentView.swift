@@ -13,7 +13,7 @@ struct ContentView: View {
             Map(position: $camera) {
                 UserAnnotation()
                 if !model.usesGoogleScreen, let r = model.mkRoute { MapPolyline(r.polyline).stroke(.cyan, lineWidth: 6) }
-                if !model.usesGoogleScreen, let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
+                if let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
                 // Google source: the route ahead the watch draws (Google's line matched to the map)
                 if model.usesGoogleScreen, model.shownRoute.count >= 2 {
                     MapPolyline(coordinates: model.shownRoute).stroke(.cyan, lineWidth: 6)
@@ -31,6 +31,12 @@ struct ContentView: View {
 
     private var googleControls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !model.running {
+                // the destination only lets the phone fetch the OSM route to draw ahead; Google still guides
+                destinationField
+                if let p = model.planInfo { Text(p).font(.caption).foregroundStyle(.secondary) }
+                if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
+            }
             HStack {
                 BroadcastPicker().frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
@@ -61,18 +67,26 @@ struct ContentView: View {
         return Date().timeIntervalSince(t) < 5 ? "Đang đọc Google Maps" : "Mất tín hiệu từ Google Maps"
     }
 
+    private var destinationField: some View {
+        HStack {
+            TextField("Dán link Google Maps hoặc gõ địa điểm", text: $model.destinationText)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.search)
+                .onSubmit { Task { await model.findRoute(start: false) } }
+            Button { model.pasteDestination() } label: { Image(systemName: "doc.on.clipboard") }
+                .accessibilityLabel("Dán")
+            if model.usesGoogleScreen, model.busy { ProgressView() }
+            if model.usesGoogleScreen, model.destination != nil {
+                Button { model.clearRoute() } label: { Image(systemName: "xmark.circle.fill") }
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Xóa điểm đến")
+            }
+        }
+    }
+
     private var appleControls: some View {
         VStack(spacing: 10) {
-            if !model.running {
-                HStack {
-                    TextField("Dán link Google Maps hoặc gõ địa điểm", text: $model.destinationText)
-                        .textFieldStyle(.roundedBorder)
-                        .submitLabel(.search)
-                        .onSubmit { Task { await model.findRoute(start: false) } }
-                    Button { model.pasteDestination() } label: { Image(systemName: "doc.on.clipboard") }
-                        .accessibilityLabel("Dán")
-                }
-            }
+            if !model.running { destinationField }
             if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
             HStack {
                 if model.busy { ProgressView() }
