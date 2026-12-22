@@ -40,9 +40,9 @@ final class YScreenTests: XCTestCase {
         XCTAssertEqual(YScreen.latinUnits("1,2 км"), "1,2 km")
         XCTAssertEqual(YScreen.latinUnits("Ещё 1 ч 5 мин • 12 км"), "Ещё 1 h 5 min • 12 km")
         XCTAssertEqual(YScreen.latinUnits("улица Мира 5"), "улица Мира 5")
-        let f = GScreen.footer([YScreen.latinUnits("Ещё 5 мин • 420 м")])
+        let f = ScreenText.footer([YScreen.latinUnits("Ещё 5 мин • 420 м")])
         XCTAssertEqual(f.etaMin, 5)
         XCTAssertEqual(f.remain, 420)
-        XCTAssertEqual(GScreen.banner([YScreen.latinUnits("230 м")]).dist, 230)
+        XCTAssertEqual(ScreenText.banner([YScreen.latinUnits("230 м")]).dist, 230)
     }
 }
