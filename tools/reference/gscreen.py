@@ -280,14 +280,15 @@ def _runs(hits: list[tuple[float, bool]]) -> list[list[float]]:
     return runs
 
 
-def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tuple[int, int]]:
+def route_points(a, puck, top: int, bottom: int, max_pts: int = 30, mask=None,
+                 below_ok: bool = False) -> list[tuple[int, int]]:
     """Traces the route line (violet by day, cyan by night) from the marker forward, like a pen following it.
 
     Each step looks ahead on an arc (±100° around the current heading) for route pixels and moves to the middle of
     the hit; if nothing is there it looks further (overlays such as the play button cut the line). The first step
     searches all around the marker, preferring "up" (Google drives up the screen)."""
     H, W = a.shape[:2]
-    m = route_mask(a)
+    m = route_mask(a) if mask is None else mask
     m[:top] = False
     m[bottom:] = False
     if puck is None or m.sum() < 50 * (W / REF_W) ** 2:
@@ -302,7 +303,8 @@ def route_points(a, puck, top: int, bottom: int, max_pts: int = 30) -> list[tupl
     ys, xs = np.nonzero(m)
     d2 = (xs - puck[0]) ** 2 + (ys - puck[1]) ** 2
     # not below the marker: the street-name bubble there has cyan edges (the route goes up)
-    d2 = np.where(ys > puck[1] + R, np.inf, d2)
+    if not below_ok:
+        d2 = np.where(ys > puck[1] + R, np.inf, d2)
     j = int(d2.argmin())
     if not np.isfinite(d2[j]):
         return []

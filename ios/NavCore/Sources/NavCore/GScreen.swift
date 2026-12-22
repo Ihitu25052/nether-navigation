@@ -272,7 +272,9 @@ public enum GScreen {
 
     /// Follows the route line from the marker forward (see gscreen.py route_points).
     static func routePoints(_ img: RGBAImage, puck p: (x: Double, y: Double), top: Int, bottom: Int,
-                            maxPoints: Int = 30) -> [(x: Int, y: Int)] {
+                            maxPoints: Int = 30, isRoute: ((Int, Int, Int)) -> Bool = GScreen.route,
+                            belowOK: Bool = false) -> [(x: Int, y: Int)] {
+        let route = isRoute
         let W = img.width, H = img.height
         func on(_ x: Double, _ y: Double) -> Bool {
             let xi = Int(x.rounded()), yi = Int(y.rounded())
@@ -286,7 +288,7 @@ public enum GScreen {
             for x in stride(from: 0, to: W, by: 2) where route(img.rgb(x, y)) {
                 count += 1
                 // not below the marker: the street-name bubble there has cyan edges (the route goes up)
-                if Double(y) > p.y + R { continue }
+                if !belowOK, Double(y) > p.y + R { continue }
                 let d = (Double(x) - p.x) * (Double(x) - p.x) + (Double(y) - p.y) * (Double(y) - p.y)
                 if best == nil || d < best!.2 { best = (Double(x), Double(y), d) }
             }

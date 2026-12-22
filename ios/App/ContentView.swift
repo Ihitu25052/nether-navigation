@@ -184,7 +184,7 @@ struct SettingsView: View {
                 Section("Nguồn chỉ đường") {
                     Picker("Nguồn", selection: $model.source) {
                         Text("Apple Maps trong app").tag("apple")
-                        Text("Đọc màn hình Google Maps").tag("google")
+                        Text("Đọc màn hình Google Maps / Yandex").tag("google")
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
