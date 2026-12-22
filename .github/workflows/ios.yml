@@ -46,7 +46,7 @@ jobs:
 
   ipa:
     name: Build unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-15-intel   # arm64 macOS runners kept being cancelled for capacity (2026-12-22)
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
