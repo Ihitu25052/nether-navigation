@@ -220,13 +220,61 @@ public enum GScreen {
             let c = Double(n), mx = sx / c, my = sy / c
             let sd = ((sxx / c - mx * mx + syy / c - my * my) / 2).squareRoot()
             if sd < haloSpread * Double(W) { return (mx, my) }
+            // other blue on the map too (Google's tip bubble, a far route line): the round blob among them
+            if let b = haloBlob(img, top: top) {
+                let fx = Double(W) * puckAt.x, fy = Double(H) * puckAt.y
+                // the blob may hold the street label under the marker too: Google's own spot when it is inside
+                let inside = b.box.x0 <= fx && fx <= b.box.x1 && b.box.y0 <= fy && fy <= b.box.y1
+                return inside ? (fx, fy) : b.centre
+            }
         }
         return (Double(W) * puckAt.x, Double(H) * puckAt.y)
     }
 
+    /// Centre and box of the biggest round, filled blob of halo pixels, looked at in 2x2 cells (gscreen.py halo_blob).
+    static func haloBlob(_ img: RGBAImage, top: Int)
+        -> (centre: (x: Double, y: Double), box: (x0: Double, y0: Double, x1: Double, y1: Double))? {
+        let W = img.width, H = img.height
+        let h2 = H / 2, w2 = W / 2
+        let yEnd = Int(Double(H) * 0.86), xBeg = Int(Double(W) * 0.15), xEnd = Int(Double(W) * 0.85)
+        var g = [Bool](repeating: false, count: h2 * w2)
+        for y in max(0, top)..<min(yEnd, h2 * 2) {
+            for x in xBeg..<min(xEnd, w2 * 2) where halo(img.rgb(x, y)) { g[(y / 2) * w2 + x / 2] = true }
+        }
+        var seen = [Bool](repeating: false, count: h2 * w2)
+        let k = Double(W) / refW
+        let minCells = haloMin * k * k / 16
+        var best: (n: Int, c: (x: Double, y: Double), b: (x0: Double, y0: Double, x1: Double, y1: Double))?
+        for i in 0..<(h2 * w2) where g[i] && !seen[i] {
+            var stack = [i]
+            seen[i] = true
+            var n = 0, sx = 0, sy = 0, x0 = Int.max, y0 = Int.max, x1 = Int.min, y1 = Int.min
+            while let j = stack.popLast() {
+                let y = j / w2, x = j % w2
+                n += 1; sx += x; sy += y
+                x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                for (yy, xx) in [(y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)]
+                where yy >= 0 && yy < h2 && xx >= 0 && xx < w2 {
+                    let q = yy * w2 + xx
+                    if g[q] && !seen[q] { seen[q] = true; stack.append(q) }
+                }
+            }
+            guard Double(n) >= minCells else { continue }
+            let bw = Double(x1 - x0 + 1), bh = Double(y1 - y0 + 1)
+            guard bw / bh >= 0.6, bw / bh <= 1.6, Double(n) >= 0.45 * bw * bh else { continue }
+            if best == nil || n > best!.n {
+                best = (n, (2 * Double(sx) / Double(n) + 1, 2 * Double(sy) / Double(n) + 1),
+                        (Double(2 * x0), Double(2 * y0), Double(2 * x1 + 2), Double(2 * y1 + 2)))
+            }
+        }
+        return best.map { ($0.c, $0.b) }
+    }
+
     /// Follows the route line from the marker forward (see gscreen.py route_points).
     static func routePoints(_ img: RGBAImage, puck p: (x: Double, y: Double), top: Int, bottom: Int,
-                            maxPoints: Int = 30) -> [(x: Int, y: Int)] {
+                            maxPoints: Int = 30, isRoute: ((Int, Int, Int)) -> Bool = GScreen.route,
+                            belowOK: Bool = false) -> [(x: Int, y: Int)] {
+        let route = isRoute
         let W = img.width, H = img.height
         func on(_ x: Double, _ y: Double) -> Bool {
             let xi = Int(x.rounded()), yi = Int(y.rounded())
@@ -240,7 +288,7 @@ public enum GScreen {
             for x in stride(from: 0, to: W, by: 2) where route(img.rgb(x, y)) {
                 count += 1
                 // not below the marker: the street-name bubble there has cyan edges (the route goes up)
-                if Double(y) > p.y + R { continue }
+                if !belowOK, Double(y) > p.y + R { continue }
                 let d = (Double(x) - p.x) * (Double(x) - p.x) + (Double(y) - p.y) * (Double(y) - p.y)
                 if best == nil || d < best!.2 { best = (Double(x), Double(y), d) }
             }

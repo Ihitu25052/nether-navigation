@@ -57,3 +57,45 @@ def trace(route_json: dict, speed=8.0, noise_m=4.0, seed=7, detour=None) -> list
         out.append(Fix(lat, lon, accuracy_m=noise_m * 2, speed_mps=speed, t=t))
         s += speed; t += 1.0
     return out
+
+
+def city_ways(seed: int = 3, size_m: float = 3000.0) -> list[tuple[int, list[tuple[float, float]]]]:
+    """An invented city around ORIGIN for the vector map: (class, [(lat, lon)]) like vector.parse_overpass_classed.
+    Avenues (class 0) every ~600 m, gently curved; streets (1) every ~150 m with jitter; short dead-end alleys (2)."""
+    proj = Projection(*ORIGIN)
+    r = random.Random(seed)
+    h = size_m / 2
+    ways = []
+
+    def add(cls, pts):
+        ways.append((cls, [proj.latlon(x, y) for x, y in pts]))
+
+    for k in range(-2, 3):  # avenues north-south and east-west
+        c = k * 600 + r.uniform(-60, 60)
+        add(0, [(c + 25 * math.sin(y / 400), y) for y in range(int(-h), int(h) + 1, 50)])
+        add(0, [(x, c + 20 * math.sin(x / 350 + k)) for x in range(int(-h), int(h) + 1, 50)])
+    add(0, [(t - h, t - h + 120 * math.sin(t / 700)) for t in range(0, int(2 * h) + 1, 60)])  # a diagonal
+    streets = []
+    for k in range(-10, 11):
+        c = k * 150 + r.uniform(-25, 25)
+        if k % 4 == 0:
+            continue
+        a, b = r.uniform(-h, -h / 3), r.uniform(h / 3, h)
+        add(1, [(c + r.uniform(-3, 3), y) for y in (a, (a + b) / 2, b)])
+        streets.append(("v", c, a, b))
+        a, b = r.uniform(-h, -h / 3), r.uniform(h / 3, h)
+        add(1, [(x, c + r.uniform(-3, 3)) for x in (a, (a + b) / 2, b)])
+        streets.append(("h", c, a, b))
+    for kind, c, a, b in streets:
+        t = a + r.uniform(10, 40)
+        while t < b - 20:
+            side = r.choice((-1, 1))
+            L = r.uniform(30, 90)
+            bend = r.uniform(-15, 15)
+            if kind == "v":
+                pts = [(c, t), (c + side * L * 0.6, t + bend * 0.3), (c + side * L, t + bend)]
+            else:
+                pts = [(t, c), (t + bend * 0.3, c + side * L * 0.6), (t + bend, c + side * L)]
+            add(2, pts)
+            t += r.uniform(35, 70)
+    return ways

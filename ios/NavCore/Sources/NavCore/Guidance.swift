@@ -45,6 +45,8 @@ public struct Maneuver: Sendable {
     public var kind: ManeuverKind
     public var road: String
     public var exit: Int
+    /// MapKit's own text for this step (phone language), for the watch's instruction line (ViGuide).
+    public var instruction: String = ""
 }
 
 public enum GuidanceError: Error {
@@ -220,7 +222,7 @@ public func build(_ route: Route) throws -> (Projection, Polyline, [Maneuver]) {
             kind = classify(turnAngle(hIn, hOut))
         }
         mans.append(Maneuver(s: s, kind: kind!, road: st.road.isEmpty ? roadFrom(st.instruction) : st.road,
-                             exit: exitNo))
+                             exit: exitNo, instruction: st.instruction))
     }
     mans = mans.filter { 1 < $0.s && $0.s < line.length - 1 }
     let lastStep = route.steps[route.steps.count - 1]

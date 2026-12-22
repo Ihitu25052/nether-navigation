@@ -13,7 +13,11 @@ struct ContentView: View {
             Map(position: $camera) {
                 UserAnnotation()
                 if !model.usesGoogleScreen, let r = model.mkRoute { MapPolyline(r.polyline).stroke(.cyan, lineWidth: 6) }
-                if !model.usesGoogleScreen, let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
+                if let d = model.destination { Marker(d.name ?? "Đích", coordinate: d.placemark.coordinate) }
+                // Google source: the route ahead the watch draws (Google's line matched to the map)
+                if model.usesGoogleScreen, model.shownRoute.count >= 2 {
+                    MapPolyline(coordinates: model.shownRoute).stroke(.cyan, lineWidth: 6)
+                }
             }
             .mapControls { MapUserLocationButton(); MapCompass() }
             controls
@@ -27,6 +31,12 @@ struct ContentView: View {
 
     private var googleControls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !model.running {
+                // the destination only lets the phone fetch the OSM route to draw ahead; Google still guides
+                destinationField
+                if let p = model.planInfo { Text(p).font(.caption).foregroundStyle(.secondary) }
+                if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
+            }
             HStack {
                 BroadcastPicker().frame(width: 44, height: 44)
                 VStack(alignment: .leading) {
@@ -57,18 +67,26 @@ struct ContentView: View {
         return Date().timeIntervalSince(t) < 5 ? "Đang đọc Google Maps" : "Mất tín hiệu từ Google Maps"
     }
 
+    private var destinationField: some View {
+        HStack {
+            TextField("Dán link Google Maps hoặc gõ địa điểm", text: $model.destinationText)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.search)
+                .onSubmit { Task { await model.findRoute(start: false) } }
+            Button { model.pasteDestination() } label: { Image(systemName: "doc.on.clipboard") }
+                .accessibilityLabel("Dán")
+            if model.usesGoogleScreen, model.busy { ProgressView() }
+            if model.usesGoogleScreen, model.destination != nil {
+                Button { model.clearRoute() } label: { Image(systemName: "xmark.circle.fill") }
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Xóa điểm đến")
+            }
+        }
+    }
+
     private var appleControls: some View {
         VStack(spacing: 10) {
-            if !model.running {
-                HStack {
-                    TextField("Dán link Google Maps hoặc gõ địa điểm", text: $model.destinationText)
-                        .textFieldStyle(.roundedBorder)
-                        .submitLabel(.search)
-                        .onSubmit { Task { await model.findRoute(start: false) } }
-                    Button { model.pasteDestination() } label: { Image(systemName: "doc.on.clipboard") }
-                        .accessibilityLabel("Dán")
-                }
-            }
+            if !model.running { destinationField }
             if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
             HStack {
                 if model.busy { ProgressView() }
@@ -119,8 +137,17 @@ struct TurnCard: View {
             Image(systemName: symbol(model.kind)).font(.system(size: 54, weight: .bold))
                 .foregroundStyle(model.state == .noGps ? .gray : .mint)
             VStack(alignment: .leading) {
-                Text(model.state == .arrived ? "Đã đến" : km(model.distM)).font(.system(size: 40, weight: .bold))
-                Text(model.road.isEmpty ? " " : model.road).font(.headline).lineLimit(1)
+                if model.usesGoogleScreen && !model.guideShown.isEmpty {
+                    // the same Vietnamese line as on the watch
+                    Text(model.guideShown).font(.title3.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.7)
+                    if model.state != .arrived && model.distKnown {
+                        Text(km(model.distM)).font(.system(size: 34, weight: .bold))
+                    }
+                } else {
+                    Text(model.state == .arrived ? "Đã đến" : (model.distKnown ? km(model.distM) : " "))
+                        .font(.system(size: 40, weight: .bold))
+                    Text(model.road.isEmpty ? " " : model.road).font(.headline).lineLimit(1)
+                }
                 Text(stateText).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -157,7 +184,7 @@ struct SettingsView: View {
                 Section("Nguồn chỉ đường") {
                     Picker("Nguồn", selection: $model.source) {
                         Text("Apple Maps trong app").tag("apple")
-                        Text("Đọc màn hình Google Maps").tag("google")
+                        Text("Đọc màn hình Google Maps / Yandex").tag("google")
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
@@ -165,14 +192,32 @@ struct SettingsView: View {
                          ? "Google Maps tự tìm đường (có chế độ xe máy). App đọc băng chỉ dẫn, số mét và đường đi trên màn hình qua tính năng phát màn hình của iOS; ảnh không được lưu hay gửi đi đâu. iOS hiện chấm đỏ khi đang phát."
                          : "Apple Maps tìm đường ngay trong app, miễn phí.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if !model.usesGoogleScreen {
+                        Toggle("Bản đồ vector trên đồng hồ", isOn: $model.appleVector)
+                        if model.appleVector {
+                            Text("Đồng hồ tự vẽ đường phố (OpenStreetMap) quanh xe, xoay theo hướng đi, tuyến Apple tô xanh. Dùng được cả với Chạy thử. Cần Nav v13 trên đồng hồ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Bản đồ vector", value: model.vectorInfo)
+                            if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
+                        }
+                    }
                     if model.usesGoogleScreen {
                         Picker("Kiểu bản đồ trên đồng hồ", selection: $model.mapStyle) {
+                            Text("Bản đồ vector (đồng hồ tự vẽ)").tag("vector")
                             Text("Ảnh Google thu nhỏ").tag("screen")
                             Text("Apple + OSM khớp theo Google").tag("blend")
                             Text("Vẽ lại đường").tag("roads")
                             Text("Bản đồ tải sẵn, đặt theo GPS").tag("gps")
                         }
-                        if model.mapStyle == "screen" {
+                        if model.mapStyle == "vector" {
+                            Text("Bản 1.0: iPhone tải đường OpenStreetMap quanh xe, cắt thành ô 1 km và gửi từng ô lên đồng hồ một lần. Sau đó mỗi giây chỉ gửi vị trí, hướng đi và tuyến phía trước; đồng hồ tự vẽ đường (đường lớn vàng, đường thường xám, hẻm xám tối) xoay theo hướng xe. Mũi tên, số mét và tên đường vẫn lấy từ Google. Cần Nav v13 trên đồng hồ. Dữ liệu bản đồ © OpenStreetMap contributors.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("Bản đồ vector", value: model.vectorInfo)
+                            if let f = model.osmFit { LabeledContent("Tải bản đồ", value: f) }
+                            Text("Có điểm đến (chia sẻ từ Google Maps) thì iPhone tải sẵn cả tuyến OSM cho xe máy, chỉ để vẽ lên đồng hồ. Rẽ ở đâu, rẽ hướng nào, số mét và chữ vẫn theo Google; chỗ nào tuyến xanh của Google khác thì vẽ theo Google, đi lệch tuyến thì tự tải lại.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            if let p = model.planInfo { LabeledContent("Tuyến vẽ sẵn", value: p) }
+                        } else if model.mapStyle == "screen" {
                             Text("Đồng hồ hiện chính bản đồ Google trên iPhone, thu nhỏ lại (4 màu: nền, toà nhà, đường, tuyến xanh), khoảng 1–2 lần mỗi giây.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if model.mapStyle == "blend" {
@@ -194,13 +239,13 @@ struct SettingsView: View {
                         }
                         Picker("Thu phóng bản đồ đồng hồ", selection: $model.mapScale) {
                             Text("Tự động").tag(0)
+                            Text("Sát (60 m)").tag(60)
                             Text("Rất gần (100 m)").tag(100)
                             Text("Gần (300 m)").tag(300)
                             Text("Vừa (500 m)").tag(500)
-                            Text("Xa (800 m)").tag(800)
                         }
                         if model.mapScale == 0 {
-                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (800 m), càng gần càng phóng to (tới 120 m).")
+                            Text("Còn xa chỗ rẽ thì bản đồ thu nhỏ (300 m; 500 m khi chạy trên 60 km/h), càng gần càng phóng to (tới 60 m khi còn dưới 50 m).")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Toggle("Google Maps đang để hướng Bắc", isOn: $model.googleNorthUp)
@@ -229,6 +274,10 @@ struct SettingsView: View {
                     }
                     Stepper("Báo trước: \(model.preM) m", value: $model.preM, in: 50...500, step: 50)
                     Stepper("Báo rẽ ngay: \(model.nowM) m", value: $model.nowM, in: 10...100, step: 10)
+                    Toggle("Chữ hướng dẫn tiếng Việt trên đồng hồ", isOn: $model.guideOn)
+                    if model.guideOn && !model.guideShown.isEmpty {
+                        LabeledContent("Đang hiện", value: model.guideShown)
+                    }
                     Text("Nguồn đường: Apple Maps (miễn phí). Apple không có chế độ xe máy; chế độ Xe máy dùng đường ô tô và tránh cao tốc.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -307,6 +356,13 @@ func symbol(_ k: ManeuverKind) -> String {
     case .uturn: "arrow.uturn.down"
     case .roundabout: "arrow.triangle.turn.up.right.circle"
     case .arrive: "flag.checkered"
+    case .slightLeft: "arrow.up.left"
+    case .slightRight: "arrow.up.right"
+    case .merge: "arrow.merge"
+    case .rampLeft: "arrow.up.left"
+    case .rampRight: "arrow.up.right"
+    case .ferry: "ferry"
+    case .destLeft, .destRight: "flag.checkered"
     }
 }
 

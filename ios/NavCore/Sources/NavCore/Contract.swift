@@ -15,12 +15,21 @@ public enum MsgType: UInt8 {
     case screen = 0x0A
     /// v0.4
     case motion = 0x0B, junction = 0x0C
+    /// v0.5 (app 1.0): the watch's own vector map: tiles of roads, the rider's pose, the route ahead (Vector.swift).
+    case tile = 0x0D, pose = 0x0E, route = 0x0F
+    /// v0.6 (app 1.1): the instruction in Vietnamese, UTF-8, at most 120 bytes (ViGuide.swift).
+    case guide = 0x10
     case ack = 0x81
+    /// v0.5, watch -> phone: what each tile slot holds.
+    case tilesHeld = 0x82
 }
 
 public enum ManeuverKind: String, CaseIterable, Sendable {
     case straight, left, right, keepLeft = "keep_left", keepRight = "keep_right", sharpLeft = "sharp_left"
     case sharpRight = "sharp_right", uturn, roundabout, arrive
+    /// v0.7 (app 1.2, nav-dyn v15): more of Google's maneuvers; keep* are drawn as a fork from v15
+    case slightLeft = "slight_left", slightRight = "slight_right", merge, rampLeft = "ramp_left",
+         rampRight = "ramp_right", ferry, destLeft = "dest_left", destRight = "dest_right"
 
     public var code: UInt8 {
         switch self {
@@ -34,6 +43,14 @@ public enum ManeuverKind: String, CaseIterable, Sendable {
         case .uturn: 7
         case .roundabout: 8
         case .arrive: 9
+        case .slightLeft: 10
+        case .slightRight: 11
+        case .merge: 12
+        case .rampLeft: 13
+        case .rampRight: 14
+        case .ferry: 15
+        case .destLeft: 16
+        case .destRight: 17
         }
     }
 }
@@ -300,6 +317,76 @@ public struct Encoder: Sendable {
     }
 
     public mutating func query() throws -> Data { try msg(.query, []) }
+
+    /// body: UTF-8, at most 120 bytes, cut at a whole letter; empty = no instruction.
+    public mutating func guide(_ text: String) throws -> Data { try msg(.guide, Array(ViGuide.cut(text).utf8)) }
+
+    /// v0.5 (navcontract.tile): tx i16, ty i16, org u8, ver u8, slot u8, part u8, parts u8, then whole records.
+    public mutating func tile(tx: Int, ty: Int, org: UInt8, ver: UInt8, slot: Int, _ data: [UInt8]) throws -> [Data] {
+        let bodies = Vector.pack(data)
+        guard bodies.count <= 255 else { throw ContractError.tooLong(bodies.count) }
+        return try bodies.enumerated().map { part, b in
+            var p: [UInt8] = []
+            p.le16(UInt16(bitPattern: Int16(clamping: tx)))
+            p.le16(UInt16(bitPattern: Int16(clamping: ty)))
+            p += [org, ver, UInt8(clamping: slot), UInt8(part), UInt8(bodies.count)]
+            return try msg(.tile, p + b)
+        }
+    }
+
+    /// v0.5 (navcontract.pose): org u8, x i32, y i32 (dm, trip frame), heading u16 (1/10 degree from north), speed
+    /// u16 (cm/s), age u16 (ms), scale u16 (metres across 200 px), flags u8.
+    public mutating func pose(org: UInt8, xDm: Int, yDm: Int, headDdeg: Int, speedCms: Int, ageMs: Int, scaleM: Int,
+                              flags: UInt8 = 0) throws -> Data {
+        var p: [UInt8] = [org]
+        p.le32(UInt32(bitPattern: Int32(clamping: xDm)))
+        p.le32(UInt32(bitPattern: Int32(clamping: yDm)))
+        p.le16(UInt16(((headDdeg % 3600) + 3600) % 3600))
+        p.le16(UInt16(Swift.max(0, Swift.min(65535, speedCms))))
+        p.le16(UInt16(Swift.max(0, Swift.min(65535, ageMs))))
+        p.le16(UInt16(Swift.max(1, Swift.min(65535, scaleM))))
+        p.append(flags)
+        return try msg(.pose, p)
+    }
+
+    /// v0.5 (navcontract.route): org u8, id u8, part u8, parts u8, n u8, bx i32, by i32, n x (i16, i16) from (bx, by).
+    public mutating func route(org: UInt8, id: UInt8, _ points: [(Int, Int)]) throws -> [Data] {
+        let pts = Array(points.prefix(Vector.routeMax))
+        var chunks = stride(from: 0, to: pts.count, by: Vector.routePerMsg).map {
+            Array(pts[$0..<Swift.min($0 + Vector.routePerMsg, pts.count)])
+        }
+        if chunks.isEmpty { chunks = [[]] }
+        let (bx, by) = pts.first ?? (0, 0)
+        return try chunks.enumerated().map { part, c in
+            var p: [UInt8] = [org, id, UInt8(part), UInt8(chunks.count), UInt8(c.count)]
+            p.le32(UInt32(bitPattern: Int32(clamping: bx)))
+            p.le32(UInt32(bitPattern: Int32(clamping: by)))
+            for (x, y) in c {
+                p.le16(UInt16(bitPattern: Int16(clamping: x - bx)))
+                p.le16(UInt16(bitPattern: Int16(clamping: y - by)))
+            }
+            return try msg(.route, p)
+        }
+    }
+}
+
+/// v0.5 TILES_HELD (watch -> phone): 0x82, org u8, slots u8, per slot tx i16, ty i16, ver u8 (0 = empty).
+public struct TilesHeld: Equatable, Sendable {
+    public var org: UInt8
+    public var slots: [Vector.Slot]
+
+    public init(_ data: Data) throws {
+        let b = [UInt8](data)
+        guard b.count >= 3, b[0] == MsgType.tilesHeld.rawValue, b.count == 3 + 5 * Int(b[2]) else {
+            throw ContractError.notAck
+        }
+        org = b[1]
+        slots = (0..<Int(b[2])).map { i in
+            let o = 3 + 5 * i
+            return Vector.Slot(tx: Int(Int16(bitPattern: UInt16(b[o]) | UInt16(b[o + 1]) << 8)),
+                               ty: Int(Int16(bitPattern: UInt16(b[o + 2]) | UInt16(b[o + 3]) << 8)), ver: b[o + 4])
+        }
+    }
 }
 
 /// The watch's answer to every message: what it shows and how its alerts went.

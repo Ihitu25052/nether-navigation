@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 import gscreen as g
 import osm
+import vi_guide
 from navcontract import Alerter, Encoder
 
 SOURCE_GOOGLE_SCREEN = 2
@@ -38,6 +39,7 @@ class ScreenGuidance:
         self.map_scale = map_scale or self.MAP_SCALE
         self.alerter = Alerter(pre_m, now_m)
         self.kind = "straight"
+        self.exit_no = 0
         self.dist: int | None = None
         self.road = ""
         self.then_kind = None
@@ -92,7 +94,10 @@ class ScreenGuidance:
         scr = rep.screen()
         text = g.parse_banner(rep.banner_lines)
         self.footer = g.parse_footer(rep.footer_lines)
-        new_kind = rep.arrow or self.kind
+        # the banner's words name the maneuver finer than the arrow icon does (slight, sharp, roundabout exit ...)
+        named, exit_no = vi_guide.banner_kind(text.instruction, rep.arrow)
+        new_kind = named or self.kind
+        self.exit_no = exit_no
         prev = self.state
         is_new = self.n == 1 or text.road != self.road or new_kind != self.kind
         if text.dist_m is not None and self.dist is not None and text.dist_m > self.dist + 50:
@@ -116,7 +121,8 @@ class ScreenGuidance:
                 out.append(self.enc.maneuver("arrive", 0, self.road, new_step=True))
                 out.append(self.enc.alert("arrive"))
         else:
-            out.append(self.enc.maneuver(self.kind, 0xFFFFFFFF if self.dist is None else max(0, self.dist), self.road, new_step=is_new))
+            out.append(self.enc.maneuver(self.kind, 0xFFFFFFFF if self.dist is None else max(0, self.dist), self.road,
+                                         exit_no=self.exit_no, new_step=is_new))
             if self.dist is not None and self.kind != "straight":
                 a = self.alerter.update(self.step, self.dist)
                 if a:

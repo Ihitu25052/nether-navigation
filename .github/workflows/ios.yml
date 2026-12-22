@@ -29,16 +29,24 @@ jobs:
         working-directory: tools/reference
         run: |
           pip install numpy pillow
-          python -m unittest -v test_guidance test_gscreen test_blend test_junction
+          python -m unittest -v test_guidance test_gscreen test_blend test_junction test_vector test_vi_guide test_mvt test_roadnames test_plan test_yscreen
       - name: golden.json is up to date
         run: |
           python tools/reference/make_golden.py
           git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/golden.json
           python tools/reference/make_gscreen_golden.py
+          python tools/reference/make_vector_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/vector-golden.json
+          python tools/reference/make_vi_guide_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/vi-guide-golden.json
+          python tools/reference/make_mvt_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/mvt-golden.json
+          python tools/reference/make_fuse_golden.py
+          git diff --exit-code -- ios/NavCore/Tests/NavCoreTests/fuse-golden.json
 
   ipa:
     name: Build unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-15-intel   # arm64 macOS runners kept being cancelled for capacity (2026-12-22)
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

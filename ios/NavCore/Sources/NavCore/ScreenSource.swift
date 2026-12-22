@@ -72,6 +72,17 @@ public struct ScreenGuidance: Sendable {
     /// The crossing of the next turn on the downloaded roads (Junction.find), when found.
     public private(set) var junction: Junction.Found?
     var junctionGraph: (origin: (lat: Double, lon: Double), count: Int, graph: Junction.Graph)?
+    /// The downloaded roads in metres around layer.fetchedAt (built with the graph): Google's route is put onto them.
+    var roadLines: [[Junction.P]] = []
+    /// Street names of the downloaded map (OpenFreeMap transportation_name), set by the app with the roads: the
+    /// banner's street picks the crossing's branch (Master, 2026-12-21).
+    public var namedRoads: [(names: [String], pts: [(lat: Double, lon: Double)])] = [] {
+        didSet { namedENU = nil }
+    }
+    var namedENU: (origin: (lat: Double, lon: Double), lines: [(names: [String], line: [RoadNames.P])])?
+    /// Share of Google's route on map roads after fuseRoute (for the app's info line); nil without a fused route.
+    public private(set) var fusedShare: Double?
+    var lastArrow: ManeuverKind?
     var junctionSent: (id: UInt8, angles: [Int], exit: Int)?
     var junctionId: UInt8 = 0
     /// Send Google's shrunk map (SCREEN) instead of drawn roads: the watch shows the picture under the route.
@@ -91,6 +102,10 @@ public struct ScreenGuidance: Sendable {
     public private(set) var kind: ManeuverKind = .straight
     public private(set) var dist: Int?
     public private(set) var road = ""
+    /// Roundabout exit named on the banner (0 = none).
+    public private(set) var exitNo = 0
+    /// The banner's whole text (OCR), for the watch's instruction line (ViGuide).
+    public private(set) var instruction = ""
     public private(set) var thenKind: ManeuverKind?
     public private(set) var footer = FooterText(etaMin: nil, remain: nil, arriveClock: nil)
     public private(set) var state: NavState = .enroute
@@ -149,7 +164,7 @@ public struct ScreenGuidance: Sendable {
     /// Auto zoom: closer to the turn, closer in (metres across 200 px of the watch).
     public static func autoScale(dist: Int?) -> UInt16 {
         guard let d = dist else { return 500 }
-        return d < 80 ? 120 : d < 150 ? 200 : d < 250 ? 300 : d < 450 ? 500 : 800
+        return d < 80 ? 120 : d < 150 ? 200 : d < 250 ? 300 : 500 // at most 500 m (Master, 2026-12-20)
     }
 
     /// Base (when due) and VIEW for this frame; true when the OSM layer shows (Google then sends only extras).
@@ -225,20 +240,102 @@ public struct ScreenGuidance: Sendable {
         return Osm.Sim(s: sc, theta: th, tx: -(c * r.x - sn * r.y), ty: -(sn * r.x + c * r.y))
     }
 
-    /// The crossing of Google's next turn on the downloaded roads (doc A2), rebuilt graph when the roads change.
-    mutating func findJunction() -> Junction.Found? {
-        guard let rider, let origin = layer.fetchedAt, !layer.ways.isEmpty, let d = dist, d <= Self.junctionReachM
-        else { return nil }
+    /// The road graph of the downloaded roads (metres around layer.fetchedAt), rebuilt when the roads change.
+    mutating func roadGraph() -> Junction.Graph? {
+        guard let origin = layer.fetchedAt, !layer.ways.isEmpty else { return nil }
         if junctionGraph == nil || junctionGraph!.origin != origin || junctionGraph!.count != layer.ways.count {
             let lines = layer.ways.map { $0.map { Osm.enu($0.lat, $0.lon, origin.lat, origin.lon) } }
+            roadLines = lines
             junctionGraph = (origin, layer.ways.count, Junction.Graph(lines))
         }
+        return junctionGraph!.graph
+    }
+
+    /// The crossing of Google's next turn on the downloaded roads (doc A2), rebuilt graph when the roads change.
+    mutating func findJunction() -> Junction.Found? {
+        guard let rider, let origin = layer.fetchedAt, !layer.ways.isEmpty, let d = dist, d <= Self.junctionReachM,
+              roadGraph() != nil
+        else { return nil }
         let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        if namedENU == nil || namedENU!.origin != origin {
+            namedENU = (origin, namedRoads.map { r -> (names: [String], line: [RoadNames.P]) in
+                (names: r.names, line: r.pts.map { q -> RoadNames.P in let e = Osm.enu(q.lat, q.lon, origin.lat, origin.lon); return (x: e.x, y: e.y) })
+            })
+        }
         return Junction.find(junctionGraph!.graph, rider: (p.x, p.y), courseDeg: movingCourse ?? rider.course,
-                             kind: kind, distM: Double(d))
+                             kind: kind, distM: Double(d), onStreet: RoadNames.onStreet(road, namedENU!.lines))
+    }
+
+    /// Google's zoom from the map itself (Vector.fitScale): the scale at which Google's route lies on the downloaded
+    /// roads. Needed when the banner has no metres (standing, "về phía ..."): the old guess drew the route 3x too
+    /// long (2026-12-21 photos). With metres on the banner, only near that estimate.
+    mutating func fitScaleToMap(_ r: ScreenReading, width: Int) {
+        guard let rider, let origin = layer.fetchedAt, roadGraph() != nil, !roadLines.isEmpty, r.puck != nil,
+              r.route.count >= 3 else { return }
+        let me = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        let h = (movingCourse ?? rider.course) * .pi / 180
+        let steps = dist == nil ? Vector.scaleSteps
+            : Vector.scaleSteps.filter { $0 >= metresPerPx * 0.7 && $0 <= metresPerPx * 1.4 }
+        guard steps.count >= 2 else { return }
+        let k = Vector.fitScale(lineAt: { k in
+            GScreen.mapMetres(r, width: width, metresPerPx: k, angle: northUp ? 0 : -h)
+                .map { (x: me.x + Double($0.0), y: me.y + Double($0.1)) }
+        }, roads: roadLines, steps: steps)
+        if let k { metresPerPx = exp(0.5 * log(metresPerPx) + 0.5 * log(k)) }
+        scaleFromMap = k
+    }
+
+    /// The last zoom fitScaleToMap found (metres per pixel at 1170 px), nil when the map did not tell.
+    public private(set) var scaleFromMap: Double?
+
+    /// Google's route (lat, lon) put onto the downloaded roads (Vector.fuseRoute): on a map road it follows that road,
+    /// where the map has none it keeps its place to the anchors around it. As read when there are no roads.
+    mutating func fusedRoute(_ line: [(lat: Double, lon: Double)]) -> [(lat: Double, lon: Double)] {
+        guard line.count >= 2, let origin = layer.fetchedAt, roadGraph() != nil, !roadLines.isEmpty else {
+            fusedShare = nil
+            return line
+        }
+        let kx = Osm.earthR * cos(origin.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        let g = line.map { q -> Vector.P in let e = Osm.enu(q.lat, q.lon, origin.lat, origin.lon); return (x: e.x, y: e.y) }
+        let f = Vector.fuseRoute(google: g, roads: roadLines)
+        fusedShare = f.share
+        return f.line.map { (lat: origin.lat + $0.y / ky, lon: origin.lon + $0.x / kx) }
     }
 
     static let junctionReachM = 400
+
+    /// 1.0 vector map: the watch draws the downloaded roads itself; no picture, Google roads, OSM base or VIEW from
+    /// here, only the turn, metres and street name, and the route ahead on the downloaded roads (routeAhead).
+    public var vectorOnly = false
+    /// The route ahead for the vector map, (lat, lon): rider -> the crossing -> its exit when the crossing is found,
+    /// else straight on along the rider's road towards the turn. Empty when the rider is on no known road.
+    public private(set) var routeAhead: [(lat: Double, lon: Double)] = []
+    /// Google's own route line read off the screen, in (lat, lon) around the rider (vector map: drawn where OSM
+    /// lacks the road Google leads along; Vector.chooseRoute picks).
+    public private(set) var googleRouteAhead: [(lat: Double, lon: Double)] = []
+
+    mutating func aheadRoute() -> [(lat: Double, lon: Double)] {
+        guard let rider, let origin = layer.fetchedAt, let g = roadGraph() else { return [] }
+        let kx = Osm.earthR * cos(origin.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        let ll = { (p: Junction.P) -> (lat: Double, lon: Double) in (origin.lat + p.y / ky, origin.lon + p.x / kx) }
+        if let j = junction { return (j.path + j.exitLine.dropFirst()).map(ll) }
+        let p = Osm.enu(rider.lat, rider.lon, origin.lat, origin.lon)
+        guard let sn = Junction.snap(g, (p.x, p.y), movingCourse ?? rider.course) else { return [] }
+        let (q, ahead, behind) = sn
+        let walk = g.walk(ahead, behind, min(600, Double(max(100, dist ?? 400))))
+        return ([q] + walk.dropFirst()).map(ll)
+    }
+    /// Google's route pixels -> (lat, lon): the screen is north-up (Google "keep north up") or turned by Google's
+    /// heading, taken as the rider's course; metres per pixel as estimated from the banner's distance.
+    func screenRoute(_ r: ScreenReading, width: Int) -> [(lat: Double, lon: Double)] {
+        guard let rider else { return [] }
+        let h = (movingCourse ?? rider.course) * .pi / 180
+        let pts = GScreen.mapMetres(r, width: width, metresPerPx: metresPerPx, angle: northUp ? 0 : -h)
+        guard pts.count >= 2 else { return [] }
+        let kx = Osm.earthR * cos(rider.lat * .pi / 180) * .pi / 180, ky = Osm.earthR * .pi / 180
+        return pts.map { (lat: rider.lat + Double($0.1) / ky, lon: rider.lon + Double($0.0) / kx) }
+    }
+
     /// Google's own route starts this far from the rider (lost under the marker): the crossing's road is drawn.
     static let routeLostM = 30.0
 
@@ -312,9 +409,18 @@ public struct ScreenGuidance: Sendable {
         n += 1
         var out: [Data] = []
         let reading = rep.reading
-        let text = ScreenText.banner(rep.bannerLines)
+        var text = ScreenText.banner(rep.bannerLines)
+        // a frame where OCR read nothing on the banner (but the same arrow): keep what the last frame read, so the
+        // watch's line and the step do not flap between "Đi thẳng" and the full instruction
+        if text.instruction.isEmpty, text.dist == nil, n > 1, reading.arrow == lastArrow {
+            text = BannerText(dist: nil, road: road, instruction: instruction)
+        }
+        lastArrow = reading.arrow
         footer = ScreenText.footer(rep.footerLines)
-        let newKind = reading.arrow ?? kind
+        // the banner's words name the maneuver finer than the arrow icon does (slight, sharp, roundabout exit ...)
+        let (named, exitNo) = ViGuide.bannerKind(text.instruction, arrow: reading.arrow)
+        let newKind = named ?? kind
+        self.exitNo = exitNo
         let prevState = state
         // a new step: another street or arrow, or the distance grew (Google moved on to the next instruction)
         var isNew = n == 1 || text.road != road || newKind != kind
@@ -322,6 +428,7 @@ public struct ScreenGuidance: Sendable {
         if isNew { step += 1 }
         kind = newKind
         road = text.road
+        instruction = text.instruction
         thenKind = reading.thenArrow
         // no distance on the banner: Google drops it while the turn is happening, or on the first instruction
         dist = text.dist ?? (isNew ? nil : (dist.map { $0 <= 60 ? 0 : $0 }))
@@ -336,7 +443,8 @@ public struct ScreenGuidance: Sendable {
                 out.append(try enc.alert(.arrive))
             }
         } else {
-            out.append(try enc.maneuver(kind, dist: dist.map { UInt32(max(0, $0)) } ?? noDist, road: road, newStep: isNew))
+            out.append(try enc.maneuver(kind, dist: dist.map { UInt32(max(0, $0)) } ?? noDist, road: road,
+                                        exit: UInt8(clamping: exitNo), newStep: isNew))
             if let d = dist, kind != .straight, let a = alerter.update(step: step, dist: d) {
                 out.append(try enc.alert(a))
             }
@@ -347,6 +455,13 @@ public struct ScreenGuidance: Sendable {
             scaleUsed = scale
             let angle = turnAngle(reading, width: rep.width)
             var pts = GScreen.mapMetres(reading, width: rep.width, metresPerPx: metresPerPx, angle: angle)
+            if vectorOnly {
+                // the watch draws the map: only where the route goes on the downloaded roads (NavModel sends it)
+                junction = findJunction()
+                routeAhead = aheadRoute()
+                if n % 3 == 1 { fitScaleToMap(reading, width: rep.width) }
+                googleRouteAhead = fusedRoute(screenRoute(reading, width: rep.width))
+            } else {
             if v04 && junctions {
                 junction = findJunction()
                 out += try junctionMessages()
@@ -382,6 +497,7 @@ public struct ScreenGuidance: Sendable {
                                                    angle: angle)
                     out += try enc.roads(roads, scale: scale)
                 }
+            }
             }
         }
         if state != prevState || n % Self.statusEvery == 1 {

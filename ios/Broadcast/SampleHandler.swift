@@ -4,7 +4,8 @@ import NavCore
 import ReplayKit
 import Vision
 
-/// ReplayKit broadcast extension: while the user "broadcasts" the screen to Nether Nav, reads Google Maps' banner,
+/// ReplayKit broadcast extension: while the user "broadcasts" the screen to Nether Nav, reads Google Maps' (or
+/// Yandex Maps') banner,
 /// footer and route line twice a second and hands a small report to the app over UDP on 127.0.0.1. Nothing leaves
 /// the phone; frames are never stored. Memory is tight here (about 50 MB), so frames are scaled down to 390 px wide
 /// for the pixel work and Vision reads text only inside the banner and the footer.
@@ -62,18 +63,35 @@ final class SampleHandler: RPBroadcastSampleHandler {
                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         }
         let img = RGBAImage(width: w, height: h, pixels: px)
-        let r = GScreen.read(img)
+        var r = GScreen.read(img)
         var bannerLines: [String] = [], footerLines: [String] = []
-        if let b = r.banner {
+        // not Google: Yandex Maps (Master, 2026-12-22). For now only its banner (turn arrow + metres) and footer
+        // are used; its route line is left out (the watch draws the OSM route), so north-up Yandex is fine too
+        var yandex = false
+        if r.banner == nil {
+            var y = YScreen.read(img)
+            if let b = y.banner {
+                yandex = true
+                y.route = []
+                y.puck = nil
+                r = y
+                let roi = CGRect(x: Double(b.x0) / Double(w), y: 1 - Double(b.y1 + 1) / Double(h),
+                                 width: Double(b.w) / Double(w), height: Double(b.h) / Double(h))
+                bannerLines = observations(pb, roi, ["ru-RU", "en-US"]).map { YScreen.latinUnits($0.0) }
+                let foot = CGRect(x: 0.15, y: 0.03, width: 0.6, height: 0.11)
+                footerLines = observations(pb, foot, ["ru-RU", "en-US"]).map { YScreen.latinUnits($0.0) }
+            }
+        }
+        if !yandex, let b = r.banner {
             // banner + its distance; image rows are top-down, Vision's region is bottom-up and normalised
             let roi = CGRect(x: Double(b.x0) / Double(w), y: 1 - Double(b.y1 + 1) / Double(h),
                              width: Double(b.w) / Double(w), height: Double(b.h) / Double(h))
-            bannerLines = text(pb, roi)
+            bannerLines = bannerText(pb, roi)
             let foot = CGRect(x: 0.15, y: 0.02, width: 0.55, height: 0.12)
             footerLines = text(pb, foot)
         }
         // Google's map shrunk for the watch: a few KB, used when the app's map style asks for it
-        let pic = r.banner != nil ? Raster.frame(img, reading: r) : nil
+        let pic = r.banner != nil && !yandex ? Raster.frame(img, reading: r) : nil
         let rep = ScreenReport(t: Date().timeIntervalSince1970, width: w, height: h, reading: r,
                                bannerLines: bannerLines, footerLines: footerLines, raster: pic)
         if let data = try? JSONEncoder().encode(rep) {
@@ -101,13 +119,55 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     /// Text lines inside a region, top to bottom.
     private func text(_ pb: CVPixelBuffer, _ roi: CGRect) -> [String] {
+        observations(pb, roi, ["vi-VN", "en-US"]).map(\.0)
+    }
+
+    /// The banner read twice: Vietnamese, and Russian letters for street names abroad ("về phía ул. Кольская");
+    /// each line keeps its Vietnamese words and takes the Russian reading's all-Russian tail (ViGuide.mergeOcr).
+    private func bannerText(_ pb: CVPixelBuffer, _ roi: CGRect) -> [String] {
+        let vi = observations(pb, roi, ["vi-VN", "en-US"])
+        let ru = observations(pb, roi, ["ru-RU", "en-US"])
+        return vi.map { v in
+            let best = ru.max { overlap($0.1, v.1) < overlap($1.1, v.1) }
+            guard let r = best, overlap(r.1, v.1) > 0.3 else { return v.0 }
+            return ViGuide.mergeOcr(vi: v.0, ru: r.0)
+        }
+    }
+
+    private func overlap(_ a: CGRect, _ b: CGRect) -> Double {
+        let i = a.intersection(b)
+        guard !i.isNull, !i.isEmpty else { return 0 }
+        return Double(i.width * i.height) / Double(max(1e-9, min(a.width * a.height, b.width * b.height)))
+    }
+
+    /// Vision's own names for the wanted languages (Vietnamese is "vi-VT" there, not "vi-VN"), matched by the
+    /// language part; languages this iOS cannot read are left out.
+    private static var supportedCache: [String: [String]] = [:]
+    private static func supported(_ want: [String], _ req: VNRecognizeTextRequest) -> [String] {
+        let key = want.joined(separator: ",")
+        if let c = supportedCache[key] { return c }
+        let have = (try? req.supportedRecognitionLanguages()) ?? []
+        let lang = { (s: String) in s.split(separator: "-").first.map { String($0).lowercased() } ?? s.lowercased() }
+        let out = want.compactMap { w in have.first { $0 == w } ?? have.first { lang($0) == lang(w) } }
+        let use = out.isEmpty ? ["en-US"] : out
+        supportedCache[key] = use
+        return use
+    }
+
+    private func observations(_ pb: CVPixelBuffer, _ roi: CGRect, _ langs: [String]) -> [(String, CGRect)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
-        req.recognitionLanguages = ["vi-VN", "en-US"]
+        req.recognitionLanguages = Self.supported(langs, req)
         req.usesLanguageCorrection = false
         req.regionOfInterest = roi
-        try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        } catch {
+            // a language this iOS does not read makes Vision refuse the whole request: try once more in English
+            req.recognitionLanguages = ["en-US"]
+            try? VNImageRequestHandler(cvPixelBuffer: pb, options: [:]).perform([req])
+        }
         let obs = (req.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
-        return obs.compactMap { $0.topCandidates(1).first?.string }
+        return obs.compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
     }
 }
